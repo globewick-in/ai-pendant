@@ -246,7 +246,7 @@ class MainActivity : Activity() {
         BoardMic.pair({ note.text = "Found it. Enter its PIN when your phone asks. If you see no question, look in your notifications." }) { err ->
             if (isDestroyed) return@pair
             d.dismiss()
-            if (err == null && State.recording) BoardMic.begin()
+            if (err == null && State.recording) { BoardMic.begin(); RecorderService.send(this, RecorderService.START) } // already recording: this only updates the service type
             AlertDialog.Builder(this).setTitle(if (err == null) "Wireless mic paired" else "Not paired").setMessage(err ?: "Tap record to use it. A blue light on the mic shows when it is listening.").setPositiveButton("OK", null).show()
         }
     }
