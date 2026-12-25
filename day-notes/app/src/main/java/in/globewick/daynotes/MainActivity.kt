@@ -196,7 +196,7 @@ class MainActivity : Activity() {
     }
     private var heldOn = false
 
-    override fun onPause() { Voice.stop = true; h.removeCallbacks(tick); super.onPause() }
+    override fun onPause() { Voice.stop = true; Audio.stop(); h.removeCallbacks(tick); super.onPause() }
 
     private fun start() {
         val need = mutableListOf(Manifest.permission.RECORD_AUDIO)
@@ -204,7 +204,7 @@ class MainActivity : Activity() {
             if (Build.VERSION.SDK_INT >= 33) need += Manifest.permission.POST_NOTIFICATIONS
             return requestPermissions(need.toTypedArray(), 1)
         }
-        RecorderService.send(this, RecorderService.START)
+        Audio.stop(); RecorderService.send(this, RecorderService.START)
     }
     override fun onRequestPermissionsResult(c: Int, a: Array<out String>, r: IntArray) {
         if (c == 3) { if (BoardMic.allowed) wireless() else Toast.makeText(this, "Allow Nearby devices to use the wireless mic", Toast.LENGTH_LONG).show(); return }
@@ -332,7 +332,7 @@ class MainActivity : Activity() {
                     val sub = listOf(talk.client, t.due, said).filter { it.isNotEmpty() }.joinToString("  \u00B7  ")
                     if (sub.isNotEmpty()) addView(text(sub, 13f, p.sub), lp(MATCH, WRAP, top = 2))
                 }, lp(0, WRAP, 1f))
-                setOnClickListener { AlertDialog.Builder(context).setTitle("Said at ${fmt("h:mm a, d MMM", t.time)}").setMessage(t.quote).setPositiveButton("Close", null)
+                setOnClickListener { AlertDialog.Builder(context).setTitle("Said at ${fmt("h:mm a, d MMM", t.time)}").setView(ScrollView(context).apply { addView(quote(d, t)) }).setPositiveButton("Close", null)
                     .setNeutralButton(if (t.mine) "Not mine, waiting on others" else "This is for me") { _, _ -> Notes.edit(d, t.time, t.task) { it.mine = !it.mine } }.show() }
             }, lp(MATCH, WRAP, bottom = 8))
         }
@@ -350,7 +350,7 @@ class MainActivity : Activity() {
         if (State.recordNote.isNotEmpty() && !State.active) list.addView(text(State.recordNote, 14f, p.red), lp(MATCH, WRAP, bottom = 8))
         if (waiting > 0) list.addView(link(if (waiting == 1) "Summarise 1 conversation" else "Summarise $waiting conversations") { RecorderService.send(this, RecorderService.NOTES) }.apply { background = ripple(p.card, 24) }, lp(MATCH, WRAP, bottom = 14))
         if (talks.isEmpty()) { if (State.working.isEmpty() && waiting == 0) empty(list, if (State.active) "Tap Stop at the end of the day to get your summaries." else "No conversations on this day."); return }
-        val lines = Store.read(day)
+        val lines = Store.read(day); val shelf = Audio.shelf()
         for (k in Notes.conversations(talks)) list.addView(column().apply {
             background = outlined(14); setPadding(dp(20), dp(18), dp(20), dp(18))
             val from = k.first().start; val to = k.last().end; val who = Names.join(k.map { it.client }); val title = k.maxByOrNull { it.end - it.start }!!.title
@@ -365,7 +365,7 @@ class MainActivity : Activity() {
             }
             val n = k.flatMap { it.todos }.count { !it.done }
             if (n > 0) addView(text(if (n == 1) "1 to-do" else "$n to-dos", 14f, p.accent, true).apply { minHeight = dp(40); gravity = Gravity.CENTER_VERTICAL; setOnClickListener { go(1) } }, lp(WRAP, WRAP, top = 6))
-            if (from in open) for (l in lines.filter { it.time in from..to }) addView(text("${fmt("h:mm", l.time)}  ${if (l.name.isEmpty()) "" else l.name + ": "}${l.text}", 14f, if (l.who == "m") p.accent else p.sub).apply { setTextIsSelectable(true) }, lp(MATCH, WRAP, top = 8))
+            if (from in open) for (l in lines.filter { it.time in from..to }) addView(text("", 14f, if (l.who == "m") p.accent else p.sub).apply { text = playable("${fmt("h:mm", l.time)}  ${if (l.name.isEmpty()) "" else l.name + ": "}${l.text}", l, shelf); selectable() }, lp(MATCH, WRAP, top = 8))
             else addView(text("Tap to see the transcript", 13f, p.sub), lp(MATCH, WRAP, top = 6))
             setOnClickListener { if (!open.remove(from)) open += from; refresh() }
         }, lp(MATCH, WRAP, bottom = 12))
@@ -386,22 +386,61 @@ class MainActivity : Activity() {
 
     private fun menu(v: View) = PopupMenu(this, v).apply {
         val items = listOfNotNull(if (BoardMic.supported) (if (BoardMic.paired) "Wireless mic: paired" else "Connect wireless mic") to { wireless() } else null, "Full transcript" to { transcript() }, "Search" to { search() }, (if (Voice.known) "My voice" else "Teach it my voice") to { voice() }, "Share ${dayName(day).lowercase()}" to { share() },
-            "Speech model: ${Store.model ?: "none"}" to { pickModel() }, "Keep screen on: ${if (Store.keepScreenOn) "on" else "off"}" to { keepScreen() }, "Delete ${dayName(day).lowercase()}" to { delete() })
+            "Speech model: ${Store.model ?: "none"}" to { pickModel() }, "Keep audio: ${kept(Audio.hours).lowercase()}" to { keepAudio() }, "Keep screen on: ${if (Store.keepScreenOn) "on" else "off"}" to { keepScreen() }, "Delete ${dayName(day).lowercase()}" to { delete() })
         items.forEachIndexed { i, x -> menu.add(0, i, i, x.first) }
         setOnMenuItemClickListener { items[it.itemId].second(); true }
     }.show()
 
-    private fun textDialog(t: String, body: String) {
-        val tv = text(body, 15f).apply { setTextIsSelectable(true); setPadding(dp(24), dp(12), dp(24), dp(12)); setLineSpacing(0f, 1.2f) }
+    /** Puts "Play" in front of a line whose sound is still there. */
+    private fun playable(s: String, l: Line, shelf: Audio.Shelf): CharSequence = if (shelf.find(l) == null) s else android.text.SpannableStringBuilder("\u25B6 Play  ").apply {
+        setSpan(object : android.text.style.ClickableSpan() {
+            override fun onClick(v: View) = play(l)
+            override fun updateDrawState(d: android.text.TextPaint) { d.color = p.live }
+        }, 0, 6, 0); append(s)
+    }
+    private fun play(l: Line) {
+        // The mic would hear it and write it down again
+        if (State.recording) Toast.makeText(this, "Pause recording first, or it would be recorded again", Toast.LENGTH_LONG).show()
+        else if (!Audio.play(l)) Toast.makeText(this, "The audio of this line is no longer there", Toast.LENGTH_SHORT).show()
+    }
+    private fun TextView.selectable() {
+        setTextIsSelectable(true)
+        movementMethod = object : android.text.method.ArrowKeyMovementMethod() { // the usual one for links switches selecting off
+            override fun onTouchEvent(w: TextView, t: android.text.Spannable, e: android.view.MotionEvent): Boolean {
+                if (e.action == android.view.MotionEvent.ACTION_UP && e.eventTime - e.downTime < 400) {
+                    val i = w.getOffsetForPosition(e.x, e.y)
+                    t.getSpans(i, i, android.text.style.ClickableSpan::class.java).firstOrNull { i < t.getSpanEnd(it) }?.let { it.onClick(w); return true }
+                }
+                return super.onTouchEvent(w, t, e)
+            }
+        }
+    }
+    private fun quote(d: String, t: Todo) = text("", 16f).apply {
+        val l = Store.read(d).find { it.time == t.time }
+        text = if (l == null) t.quote else playable(t.quote, l, Audio.shelf()); selectable(); setPadding(dp(24), dp(12), dp(24), dp(12))
+    }
+    private fun said(lines: List<Line>, f: String, none: String): CharSequence {
+        if (lines.isEmpty()) return none
+        val shelf = Audio.shelf()
+        return android.text.SpannableStringBuilder().apply { lines.forEachIndexed { i, l -> if (i > 0) append("\n\n"); append(playable("${fmt(f, l.time)}  ${l.name}\n${l.text}", l, shelf)) } }
+    }
+    private fun kept(h: Int) = if (h == 0) "Delete at once" else "$h hours"
+    private fun keepAudio() {
+        AlertDialog.Builder(this).setTitle("Keep audio to check lines by ear?").setSingleChoiceItems(Audio.CHOICES.map { kept(it) }.toTypedArray(), Audio.CHOICES.indexOf(Audio.hours)) { d, i -> Audio.choose(Audio.CHOICES[i]); d.dismiss()
+            Toast.makeText(this, if (i == 0) "Audio is deleted once it is text. What was kept is gone too." else "Audio stays on this phone, encrypted, for ${kept(Audio.CHOICES[i])}", Toast.LENGTH_LONG).show() }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun textDialog(t: String, body: CharSequence) {
+        val tv = text("", 15f).apply { text = body; selectable(); setPadding(dp(24), dp(12), dp(24), dp(12)); setLineSpacing(0f, 1.2f) }
         AlertDialog.Builder(this).setTitle(t).setView(ScrollView(this).apply { addView(tv) }).setPositiveButton("Close", null).show()
     }
-    private fun transcript() = textDialog("Transcript, ${dayName(day)}", Store.read(day).joinToString("\n\n") { "${fmt("h:mm a", it.time)}  ${it.name}\n${it.text}" }.ifEmpty { "Nothing recorded on this day." })
+    private fun transcript() = textDialog("Transcript, ${dayName(day)}", said(Store.read(day), "h:mm a", "Nothing recorded on this day."))
     private fun search() {
         val e = EditText(this).apply { hint = "Word or name"; setSingleLine(); imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING }
         AlertDialog.Builder(this).setTitle("Search all transcripts").setView(FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(e) }).setNegativeButton("Cancel", null)
             .setPositiveButton("Search") { _, _ ->
                 val q = e.text.toString().trim()
-                if (q.isNotEmpty()) textDialog(q, Store.search(q).joinToString("\n\n") { "${fmt("d MMM, h:mm a", it.time)}\n${it.text}" }.ifEmpty { "No matches. Transcripts are in Hindi script when the Fast model is used." })
+                if (q.isNotEmpty()) textDialog(q, said(Store.search(q), "d MMM, h:mm a", "No matches. Transcripts are in Hindi script when the Fast model is used."))
             }.show()
     }
     private fun pickModel() {
@@ -425,7 +464,7 @@ class MainActivity : Activity() {
     }
     private fun delete() {
         val d = day
-        AlertDialog.Builder(this).setTitle("Delete ${dayName(d).lowercase()}?").setMessage("This removes the transcript, summaries and to-dos for $d. It cannot be undone.")
+        AlertDialog.Builder(this).setTitle("Delete ${dayName(d).lowercase()}?").setMessage("This removes the transcript, audio, summaries and to-dos for $d. It cannot be undone.")
             .setPositiveButton("Delete") { _, _ -> Store.deleteDay(d) }.setNegativeButton("Cancel", null).show()
     }
     @SuppressLint("BatteryLife")

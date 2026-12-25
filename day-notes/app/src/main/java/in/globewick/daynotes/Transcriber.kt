@@ -12,7 +12,7 @@ import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import java.io.File
 import kotlin.concurrent.thread
 
-/** Turns queued clips into text, oldest first, then deletes the audio. */
+/** Turns queued clips into text, oldest first, then hands the audio to [Audio], which keeps it for as long as the user chose. */
 object Transcriber {
     private var rec: OfflineRecognizer? = null
     private var loadedKey = ""
@@ -49,10 +49,11 @@ object Transcriber {
 
     private fun loop(c: Context) {
         val wl = c.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "daynotes:asr")
-        var idleSince = SystemClock.elapsedRealtime()
+        var idleSince = SystemClock.elapsedRealtime(); var purged = 0L
         while (true) {
             var f: File? = null
             try {
+                if (purged == 0L || SystemClock.elapsedRealtime() - purged > 600_000) { purged = SystemClock.elapsedRealtime(); Audio.purge() }
                 if (hold) { if (rec != null) unload(); Thread.sleep(300); continue }
                 f = Store.pending().firstOrNull()
                 val model = Store.model
@@ -88,7 +89,7 @@ object Transcriber {
                 val took = (SystemClock.elapsedRealtime() - t0) / 1000f
                 Log.i("DayNotes", "model=$model dur=%.2f took=%.2f who=${lines.joinToString("") { it.who }}".format(pcm.size / Store.RATE.toFloat(), took))
                 lines.forEach { Store.append(it) }
-                cur.delete()
+                if (lines.isEmpty()) cur.delete() else Audio.keep(cur)
                 idleSince = SystemClock.elapsedRealtime()
             } catch (e: Throwable) {
                 Log.e("DayNotes", "transcribe failed", e)
