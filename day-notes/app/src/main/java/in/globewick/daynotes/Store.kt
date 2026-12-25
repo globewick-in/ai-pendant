@@ -86,7 +86,7 @@ object Store {
 
     fun allDays(): List<String> = days.listFiles { f -> f.name.endsWith(".day") }?.map { it.nameWithoutExtension }?.sorted() ?: emptyList()
     fun search(q: String): List<Line> = allDays().reversed().flatMap { read(it) }.filter { it.text.contains(q, true) }.take(300)
-    @Synchronized fun deleteDay(day: String) { File(days, "$day.day").delete(); Notes.remove(day) }
+    @Synchronized fun deleteDay(day: String) { File(days, "$day.day").delete(); Audio.deleteDay(day); Notes.remove(day) }
 
     fun modelNames(): List<String> = models.listFiles { f -> f.isDirectory && File(f, "tokens.txt").exists() }?.map { it.name }?.sorted() ?: emptyList()
     val model: String? get() = modelNames().let { n -> prefs.getString("model", null)?.takeIf { it in n } ?: n.find { it == "Fast" } ?: n.firstOrNull() }

@@ -11,7 +11,8 @@ Made for Hindi, English and Hinglish.
 - **Summaries.** One card per conversation: the names heard, what you said, what others said.
 - **To-dos.** "Kal bhej dunga" goes on your list. "Aap bhej dijiye" goes under Waiting on others.
 - **Fast.** Conversations are written up while you talk. In a test with a made-up meeting on a OnePlus Nord CE 2, the summary was ready 51 seconds after Stop.
-- **Private.** Transcripts and summaries are encrypted on the phone, screenshots are blocked, and audio is deleted once it has been turned into text.
+- **Private.** Transcripts and summaries are encrypted on the phone, and screenshots are blocked.
+- **Check by ear.** Tap Play on a line or a to-do to hear what was really said. The audio stays on the phone, encrypted, and is deleted after 48 hours. You can choose 24 or 72 hours, or have it deleted as soon as it is text (**⋯ → Keep audio**).
 - **Any mic.** The phone's own, a 3.5 mm clip-on, USB, or the optional wireless mic below.
 
 > Ask people before you record them. In many places the law requires it.

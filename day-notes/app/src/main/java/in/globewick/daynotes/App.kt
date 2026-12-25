@@ -3,7 +3,7 @@ package `in`.globewick.daynotes
 import android.app.Application
 
 class App : Application() {
-    override fun onCreate() { super.onCreate(); Vault.init(this); Store.init(this); BoardMic.init(this); Voice.load(); Transcriber.start(this) }
+    override fun onCreate() { super.onCreate(); Vault.init(this); Store.init(this); Audio.init(this); BoardMic.init(this); Voice.load(); Transcriber.start(this) }
 }
 
 /** Live state shown on screen. */
