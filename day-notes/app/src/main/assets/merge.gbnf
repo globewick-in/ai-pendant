@@ -1,0 +1,7 @@
+root ::= "{\"title\": \"" a c{2,49} "\", \"me\": [" me "], \"others\": [" others "]}"
+me ::= (points)?
+others ::= (points)?
+points ::= point (", " point){0,5}
+point ::= "\"" a c{2,139} "\""
+a ::= [A-Za-z0-9]
+c ::= [A-Za-z0-9 ,.'&%/:()+-]
