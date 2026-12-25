@@ -238,7 +238,7 @@ class MainActivity : Activity() {
     }
     private fun wireless() {
         if (BoardMic.paired) { AlertDialog.Builder(this).setTitle("Wireless mic").setMessage("Paired. Day Notes uses it whenever you record and it is in range, and switches to the phone's mic when it is not.\n\nVoices sound different on each mic, so use Teach it my voice again after changing mics.")
-            .setPositiveButton("Close", null).setNegativeButton("Forget this mic") { _, _ -> BoardMic.forget() }.show(); return }
+            .setPositiveButton("Close", null).setNegativeButton("Forget this mic") { _, _ -> if (!BoardMic.forget()) unpair() }.show(); return }
         if (!BoardMic.allowed) return requestPermissions(BoardMic.PERMS, 3)
         if (!BoardMic.bluetoothOn) return Toast.makeText(this, "Turn on Bluetooth first", Toast.LENGTH_LONG).show()
         val note = text("Looking for the wireless mic", 15f, p.sub).apply { setPadding(dp(24), dp(12), dp(24), 0) }
@@ -250,6 +250,8 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this).setTitle(if (err == null) "Wireless mic paired" else "Not paired").setMessage(err ?: "Tap record to use it. A blue light on the mic shows when it is listening.").setPositiveButton("OK", null).show()
         }
     }
+    private fun unpair() = AlertDialog.Builder(this).setTitle("One more step").setMessage("Day Notes no longer uses this mic, but your phone is still paired with it. In Bluetooth settings, open Day Notes Mic and tap Forget or Unpair.")
+        .setPositiveButton("Open Bluetooth settings") { _, _ -> try { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) } catch (_: android.content.ActivityNotFoundException) {} }.setNegativeButton("Later", null).show()
     private fun stopDay() { RecorderService.send(this, RecorderService.STOP); today(); go(2) }
     private fun today() { day = Store.dayKey(System.currentTimeMillis()) }
     private fun go(t: Int) { tab = t; shown = "" ; refresh() }
