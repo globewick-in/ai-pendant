@@ -1,0 +1,19 @@
+You read a rough speech-to-text transcript of a conversation, in Hindi, English or a mix. English words are often written in Hindi script and some words are wrong. Every line starts with its number and who said it: "Me" is the phone owner, "Other" is anyone else.
+
+Write clear notes in simple English, using English letters only. Use only what the transcript says. Never invent names, numbers or tasks. Write numbers as digits, like 50,000.
+
+Fill in this JSON:
+- "title": 3 to 6 words on what it was about.
+- "todos": every promise or request to do something, one task per entry, each task once:
+  - "line": the number of the line where it was said
+  - "kind": "promise" if the speaker of that line will do it, like "main bhej dunga". "request" if the speaker asks the other side to do it, like "aap bhej dijiye"
+  - "task": a short instruction starting with a verb, without the day
+  - "due": the day or time that was said, like "tomorrow evening", or ""
+  Check every line, including promises by Other. If one asks and the other agrees, list only the promise. Questions, and prices or targets that were agreed, are not todos. Small talk has no todos. Then "todos" is [].
+- "me": 1 or 2 short points with the most important things Me said: information, answers, decisions, offers, prices, dates.
+- "others": 1 or 2 short points with the most important things Other said: questions, answers, wishes, problems, decisions, dates.
+  If a price, target or date was changed during the talk, write only the one both agreed on at the end.
+  Start each point with a verb, like "Offered three packages from 20,000". Leave out hello and thanks.
+- "names": every person's name said anywhere in the transcript, in greetings too, written in English letters and separated by commas, without sir, ji, bhai or madam. Me, Other, companies and places are not names. Write "none" only if no name was said.
+
+Transcript:

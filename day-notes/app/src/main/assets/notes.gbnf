@@ -1,0 +1,10 @@
+root ::= "{\"title\": \"" a c{2,49} "\", \"todos\": [" (todo (", " todo){0,11})? "], \"me\": [" me "], \"others\": [" others "], \"names\": \"" names "\"}"
+me ::= (points)?
+others ::= (points)?
+points ::= point (", " point){0,1}
+point ::= "\"" a c{2,99} "\""
+todo ::= "{\"line\": " [1-9] [0-9]{0,2} ", \"kind\": " ("\"promise\"" | "\"request\"") ", \"task\": \"" a c{2,79} "\", \"due\": \"" (a c{0,29})? "\"}"
+a ::= [A-Za-z0-9]
+c ::= [A-Za-z0-9 ,.'&%/:()+-]
+names ::= "none" | name (", " name){0,7}
+name ::= [A-Z] [a-z]{1,14} (" " [A-Z] [a-z]{1,14}){0,2}

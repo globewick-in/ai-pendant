@@ -1,0 +1,19 @@
+# Built or downloaded (see get-files.sh)
+.gradle/
+.kotlin/
+build/
+models/
+*.aar
+app/src/main/jniLibs/
+# Private to each person
+local.properties
+firmware/DayNotesMic/pin.h
+*.keystore
+*.jks
+# Experiments and test recordings
+llm/
+voice/
+convert/
+testclips/
+tap.sh
+.DS_Store

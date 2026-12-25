@@ -1,0 +1,73 @@
+# Day Notes
+
+An Android app that turns the conversations around you into text, summaries and a to-do list. **All the AI runs on the phone.** The app does not have internet permission, so nothing it hears can be uploaded.
+
+Made for Hindi, English and Hinglish.
+
+## What it does
+
+- **Live transcription.** Tap record once and talk. Speech becomes text as you speak, screen on or off.
+- **Me and Others.** Teach it your voice in about 20 seconds and every line is marked Me or Others.
+- **Summaries.** One card per conversation: the names heard, what you said, what others said.
+- **To-dos.** "Kal bhej dunga" goes on your list. "Aap bhej dijiye" goes under Waiting on others.
+- **Fast.** Conversations are written up while you talk. In a test with a made-up meeting on a OnePlus Nord CE 2, the summary was ready 51 seconds after Stop.
+- **Private.** Transcripts and summaries are encrypted on the phone, screenshots are blocked, and audio is deleted once it has been turned into text.
+- **Any mic.** The phone's own, a 3.5 mm clip-on, USB, or the optional wireless mic below.
+
+> Ask people before you record them. In many places the law requires it.
+
+## What you need
+
+- A 64-bit Android phone, Android 10 or newer, with 8 GB of memory and about 6 GB free. Only tested on a OnePlus Nord CE 2 with Android 13.
+- To build: a Mac or Linux computer with JDK 17, the Android SDK (platform 35) and `adb`.
+
+## Install
+
+Turn on USB debugging on the phone and connect it, then:
+
+```bash
+git clone https://github.com/shyamukumawat/ai-pendant.git
+cd ai-pendant/day-notes
+export ANDROID_HOME=/path/to/android/sdk
+./get-files.sh                       # engines and AI models, about 4.7 GB
+./gradlew assembleDebug assembleRelease
+MODELS=1 ./install.sh                # first time: installs the app and copies the models
+```
+
+For later updates, `./install.sh` is enough. The app is signed with the debug key of the computer that built it, so keep updating from the same computer. Changing computers means uninstalling first, which deletes your notes.
+
+In the app: tap **⋯ → Teach it my voice**, then the record button.
+
+## Optional wireless mic
+
+> This app uses its own mic software in `firmware/`. It does not connect to the `ble_pendant_v2` firmware in the main folder yet, because the Bluetooth IDs, packet header and pairing are different.
+
+A [Seeed Studio XIAO nRF52840 Sense](https://wiki.seeedstudio.com/XIAO_BLE/) can act as a Bluetooth mic. It needs USB power or a battery.
+
+```bash
+# once: install arduino-cli, then the board package
+arduino-cli core install Seeeduino:nrf52 --additional-urls https://files.seeedstudio.com/arduino/package_seeeduino_boards_index.json
+./firmware/flash.sh                  # loads the board and prints its pairing PIN
+```
+
+Then in the app: **⋯ → Connect wireless mic**. The board only sends sound to a phone paired with the PIN. Its mic is off unless that phone is recording, and a blue light shows when it is on. If it goes out of range, the app switches to a mic on the phone. Needs Android 12 or newer.
+
+## Good to know
+
+- Names, amounts and who-said-what can be wrong. Tap a card to check the transcript.
+- Android silences other apps' use of the phone's mic during calls, so calls made on the same phone are not captured by it.
+- Notes are not backed up. Uninstalling the app deletes them.
+- There is no app lock. Anyone holding the unlocked phone can open the app.
+
+## Built with
+
+| Part | Used for | License |
+|---|---|---|
+| [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | running the speech and voice models | Apache 2.0 |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | running the summary model | MIT |
+| [IndicConformer](https://huggingface.co/meetsync/indic-conformer-onnx-sherpa) by AI4Bharat | fast speech to text | MIT |
+| [Whisper Hindi2Hinglish Apex](https://huggingface.co/daxpatel235/sherpa-onnx-whisper-hindi2hinglish-apex-int8) by Oriserve | accurate speech to text | Apache 2.0 |
+| [Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf) by Google | summaries and to-dos | see model page |
+| [Silero VAD](https://github.com/snakers4/silero-vad), [3D-Speaker CAM++](https://github.com/modelscope/3D-Speaker) | finding speech, telling voices apart | see project pages |
+
+The models are downloaded from their own pages and are not part of this repository.

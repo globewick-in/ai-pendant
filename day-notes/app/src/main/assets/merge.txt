@@ -1,0 +1,8 @@
+These are notes from parts of one conversation, in order. Join them into one short summary in simple English. Keep the most important facts, decisions, prices, numbers and dates, and drop repeats and small talk. Use only what is written here. Never invent anything. Do not move a point from Me to Others or the other way round.
+
+Fill in this JSON:
+- "title": 3 to 6 words on what the whole conversation was about.
+- "me": 1 to 6 short points with the most important things Me said.
+- "others": 1 to 6 short points with the most important things Others said.
+
+Notes:

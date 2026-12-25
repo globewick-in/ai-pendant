@@ -34,6 +34,7 @@ Android Companion App (Kotlin + Compose, NO INTERNET permission)
 | `ble_mic/` | Minimal BLE ADPCM streaming firmware (v1) |
 | `mic_test/` | USB serial 16 kHz PDM mic sanity-check firmware |
 | `android-app/` | Kotlin + Jetpack Compose zero-cloud Android app (`sherpa-onnx v2.0.4`) |
+| `day-notes/` | Second Android app: Me/Others labels, on-device LLM summaries and to-dos, encrypted storage (own mic firmware, see its README) |
 | `pendant_listener.py` | Mac/Linux always-on BLE test receiver (`bleak`) |
 | `capture_ble.py` | Single-clip BLE test recorder (v1) |
 | `capture_wav.py` | USB serial `.wav` recorder (for `mic_test/`) |
