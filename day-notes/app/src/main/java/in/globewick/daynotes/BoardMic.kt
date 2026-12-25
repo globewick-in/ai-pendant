@@ -49,27 +49,39 @@ object BoardMic {
     // Sound
     private val q = ArrayBlockingQueue<ShortArray>(500) // 10 s
     @Volatile private var heard = 0L
-    private var next = -1; private var got = 0; private var lost = 0
-    private var part = ShortArray(0); private var at = 0
+    private val lock = Any() // sound arrives on a Bluetooth thread, connecting happens on the main one
+    private var next = -1; private var got = 0; private var lost = 0; private var dropped = 0
+    private var part = ShortArray(0); private var at = 0 // the reader's own
+    @Volatile private var round = 0; private var seen = 0 // round goes up with every connection
     /** True while sound is arriving. */
     val live get() = heard != 0L && SystemClock.elapsedRealtime() - heard < 3000
 
-    private fun packet(b: ByteArray) {
-        if (b.size != Adpcm.BYTES) return
+    /** Forgets everything about the last connection, so the next one starts counting afresh. */
+    private fun reset() = synchronized(lock) {
+        if (got > 0) Log.i("DayNotes", "wireless mic: connection ended after $got packets, $lost lost, $dropped dropped")
+        q.clear(); next = -1; got = 0; lost = 0; dropped = 0; heard = 0; round++
+    }
+
+    /** When the reader falls behind, only the oldest 20 ms goes. */
+    private fun add(s: ShortArray) { while (!q.offer(s)) { q.poll(); if (dropped++ == 0) Log.w("DayNotes", "wireless mic: sound is not being read fast enough, dropping the oldest") } }
+
+    private fun packet(g: BluetoothGatt, b: ByteArray) = synchronized(lock) {
+        if (g !== gatt || b.size != Adpcm.BYTES) return // a late packet from an old connection must not set the counter
         val n = Adpcm.number(b)
         val miss = if (next < 0) 0 else (n - next) and 0xffff
-        if (miss in 1..25) repeat(miss) { q.offer(ShortArray(Adpcm.SAMPLES)) } // keep short gaps the right length
+        if (miss in 1..25) repeat(miss) { add(ShortArray(Adpcm.SAMPLES)) } // keep short gaps the right length
         if (next >= 0) lost += miss
         next = (n + 1) and 0xffff
-        if (!q.offer(Adpcm.decode(b))) { q.clear(); q.offer(Adpcm.decode(b)) }
+        add(Adpcm.decode(b))
         heard = SystemClock.elapsedRealtime()
-        if (++got % 3000 == 0) Log.i("DayNotes", "wireless mic: $got packets, $lost lost, ${q.size} waiting")
+        if (++got % 3000 == 0) Log.i("DayNotes", "wireless mic: $got packets, $lost lost, $dropped dropped, ${q.size} waiting")
     }
 
     /** Fills buf. False when nothing came for 3 seconds. Used by one thread at a time. */
     fun read(buf: ShortArray): Boolean {
         var o = 0
         while (o < buf.size) {
+            if (seen != round) { seen = round; part = ShortArray(0) ; at = 0 } // the rest of a packet from before a reconnect
             if (at >= part.size) { part = q.poll(3, TimeUnit.SECONDS) ?: return false; at = 0 }
             val k = minOf(buf.size - o, part.size - at)
             part.copyInto(buf, o, at, at + k); o += k; at += k
@@ -78,7 +90,7 @@ object BoardMic {
     }
 
     // Connection
-    private var gatt: BluetoothGatt? = null
+    @Volatile private var gatt: BluetoothGatt? = null
     @Volatile private var want = false
     private var wasOn = true
 
@@ -90,11 +102,11 @@ object BoardMic {
     fun end() { h.post { want = false; h.removeCallbacksAndMessages(null); close() } }
     fun waitLive(ms: Long): Boolean { val t = SystemClock.elapsedRealtime(); while (!live && SystemClock.elapsedRealtime() - t < ms) Thread.sleep(50); return live }
 
-    private fun close() { try { gatt?.disconnect(); gatt?.close() } catch (_: Exception) {}; gatt = null; heard = 0 }
+    private fun close() { try { gatt?.disconnect(); gatt?.close() } catch (_: Exception) {}; gatt = null; reset() }
     private fun connect() {
         close(); if (!want || !bluetoothOn) return
-        val a = address ?: return
-        try { gatt = adapter!!.getRemoteDevice(a).connectGatt(app, true, callback, BluetoothDevice.TRANSPORT_LE) } catch (e: Exception) { Log.w("DayNotes", "wireless mic", e) }
+        val a = address ?: return; val ad = adapter ?: return
+        try { gatt = ad.getRemoteDevice(a).connectGatt(app, true, callback, BluetoothDevice.TRANSPORT_LE) } catch (e: Exception) { Log.w("DayNotes", "wireless mic", e) }
     }
     private fun again(ms: Long) = h.postDelayed({ if (want) connect() }, ms)
     /** Bluetooth being switched off and on ends the wait for the mic, so start it again. */
@@ -115,7 +127,7 @@ object BoardMic {
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) { mine(g) {
             val c = g.getService(SVC)?.getCharacteristic(AUDIO); val d = c?.getDescriptor(CCCD)
             if (c == null || d == null) return@mine Unit.also { retry(g, "not our mic") }
-            q.clear(); next = -1; got = 0; lost = 0
+            reset()
             g.setCharacteristicNotification(c, true)
             @Suppress("DEPRECATION") run { d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE; if (!g.writeDescriptor(d)) retry(g, "subscribe refused") }
         } }
@@ -123,7 +135,7 @@ object BoardMic {
             if (status != BluetoothGatt.GATT_SUCCESS) retry(g, "subscribe failed $status") else Log.i("DayNotes", "wireless mic connected")
         }
         @Deprecated("Deprecated in Java") @Suppress("DEPRECATION")
-        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) { if (g === gatt) packet(c.value) }
+        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) { c.value?.let { packet(g, it) } }
     }
 
     // Pairing. done gets null when paired, or what went wrong.
@@ -157,9 +169,13 @@ object BoardMic {
         h.postDelayed(late, 60_000)
         sc.startScan(listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(SVC)).build()), ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scan)
     }
-    fun forget() {
-        val a = address ?: return
+    /** Android has no official way to unpair, so this can fail. False when the user has to finish in Bluetooth settings. */
+    fun forget(): Boolean {
+        val a = address ?: return true
         end(); Store.prefs.edit().remove("mic").apply()
-        try { val d = adapter!!.getRemoteDevice(a); d.javaClass.getMethod("removeBond").invoke(d) } catch (e: Exception) { Log.i("DayNotes", "unpair in Bluetooth settings", e) }
+        return try {
+            val d = adapter?.getRemoteDevice(a) ?: return false
+            d.bondState == BluetoothDevice.BOND_NONE || d.javaClass.getMethod("removeBond").invoke(d) == true
+        } catch (e: Exception) { Log.i("DayNotes", "could not unpair", e); false }
     }
 }
