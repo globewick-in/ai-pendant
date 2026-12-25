@@ -1,0 +1,43 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Personal audio & local recordings (NEVER commit!)
+*.wav
+*.mp3
+*.m4a
+*.opus
+*.flac
+recordings/
+
+# Large offline AI models & AAR binaries (download with scripts/setup_models.sh)
+models/
+*.onnx
+*.tar.bz2
+android-app/app/libs/*.aar
+android-app/app/libs/*.jar
+
+# Arduino build outputs
+**/build/
+*.zip
+*.bin
+*.elf
+*.hex
+*.map
+
+# Android / Gradle local artifacts
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
