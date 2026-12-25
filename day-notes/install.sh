@@ -12,7 +12,7 @@ if [ "${MODELS:-0}" != 1 ]; then "${A[@]}" install -r $REL; exit; fi
 trap '"${A[@]}" shell rm -rf $T; "${A[@]}" install -r $REL' EXIT   # always finish on the secure build
 "${A[@]}" shell "run-as $PK mkdir -p files/models/Fast files/models/Accurate files/models/Notes files/queue"
 for f in silero_vad.onnx voice.onnx Fast/model.onnx Fast/tokens.txt Accurate/encoder.onnx Accurate/decoder.onnx Accurate/tokens.txt Notes/model.gguf; do
-  want=$(stat -f %z "models/phone/$f")
+  want=$(wc -c < "models/phone/$f" | tr -d ' ')
   have=$("${A[@]}" shell "run-as $PK stat -c %s files/models/$f 2>/dev/null || echo 0" | tr -d '\r')
   [ "$want" = "$have" ] && continue
   "${A[@]}" shell mkdir -p $T

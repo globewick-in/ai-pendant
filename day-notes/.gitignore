@@ -10,6 +10,8 @@ local.properties
 firmware/DayNotesMic/pin.h
 *.keystore
 *.jks
+*.p12
+keystore.properties
 # Experiments and test recordings
 llm/
 voice/

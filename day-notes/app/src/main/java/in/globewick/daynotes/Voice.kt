@@ -20,6 +20,8 @@ class Piece(val from: Int, val to: Int, val who: String)
 object Voice {
     const val NEED = 20 // seconds of speech to learn from
     private const val WIN = 24000; private const val HOP = 8000
+    // How alike a clip and the voiceprint must be to count as "me". Chosen on phone and clip-on mic recordings, not yet tuned for the XIAO mic.
+    private const val ME = 0.38f; private const val ME_SHORT = 0.35f
     private var ex: SpeakerEmbeddingExtractor? = null
     @Volatile private var me: List<FloatArray> = emptyList() // one voiceprint per mic it was taught on
     @Volatile var stop = false
@@ -40,7 +42,7 @@ object Voice {
 
     private fun match(v: FloatArray) = me.maxOf { dot(v, it) }
     /** Always one or the other: "m" me, "o" others. Short clips carry less of a voice, so they pass a little lower. */
-    private fun label(score: Float, samples: Int) = if (score >= (if (samples < Store.RATE * 3 / 2) 0.35f else 0.38f)) "m" else "o"
+    private fun label(score: Float, samples: Int) = if (score >= (if (samples < Store.RATE * 3 / 2) ME_SHORT else ME)) "m" else "o"
 
     /** Labels a clip, cutting it where the speaker clearly changes. */
     fun split(a: FloatArray): List<Piece> {
