@@ -83,14 +83,13 @@ class RecorderService : Service() {
         }
     }
 
-    @SuppressLint("WakelockTimeout")
     private fun summarise() {
         if (summary?.isAlive == true) return
         State.working = "Getting ready"
         summary = thread(name = "summary") {
-            val wl = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "daynotes:llm")
-            wl.acquire()
-            val err = try { Summarizer.run(this) } finally { wl.release() }
+            val wl = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "daynotes:llm").apply { setReferenceCounted(false) }
+            // Every step renews it. A step is stopped after 10 minutes, so it only runs out when something is stuck.
+            val err = try { Summarizer.run(this) { wl.acquire(15 * 60_000L) } } finally { if (wl.isHeld) wl.release() }
             State.recordNote = if (err != null) "Could not finish the summary: $err" else ""
             Handler(Looper.getMainLooper()).post {
                 if (!State.active) {

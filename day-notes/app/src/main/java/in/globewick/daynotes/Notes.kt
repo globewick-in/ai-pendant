@@ -135,13 +135,17 @@ object Summarizer {
         }
     }
 
-    /** Blocks until finished. Everything is saved as soon as it is ready. Returns an error message, or null. */
-    fun run(c: Context): String? {
+    /** Blocks until finished. Everything is saved as soon as it is ready. Calls step whenever it gets further. Returns an error message, or null. */
+    fun run(c: Context, step: () -> Unit): String? {
         cancelled = false; val t0 = System.currentTimeMillis()
         try {
-            while (Store.pending().isNotEmpty()) {
+            step(); var before = Int.MAX_VALUE
+            while (true) {
+                val left = Store.pending().size
+                if (left == 0) break
                 if (cancelled) return null
-                State.working = "Writing down the last ${Store.pending().size} clips"
+                if (left < before) { before = left; step() }
+                State.working = "Writing down the last $left clips"
                 Thread.sleep(200)
             }
             State.working = "Writing your summary"
@@ -150,6 +154,7 @@ object Summarizer {
                 jobs.forEachIndexed { i, j ->
                     if (cancelled) return null
                     State.working = "Writing your summary" + if (jobs.size > 1) ", part ${i + 1} of ${jobs.size}" else ""
+                    step()
                     work { Notes.put(j.day, summarise(c, j.lines)) }
                 }
                 Log.i("DayNotes", "summary ready ${(System.currentTimeMillis() - t0) / 1000}s after stop, ${jobs.size} parts were left")
@@ -157,6 +162,7 @@ object Summarizer {
                     if (cancelled) return null
                     val (d, p) = joinable(true) ?: break
                     State.working = "Your summary is ready. Making it shorter"
+                    step()
                     work { join(c, d, p) }
                 }
                 Log.i("DayNotes", "all done ${(System.currentTimeMillis() - t0) / 1000}s after stop")
@@ -200,11 +206,13 @@ object Summarizer {
         Notes.join(day, parts, o.getString("title").trim(), points(o, "me"), points(o, "others"))
     }
 
+    private val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 63)
+    private val all = ((1L shl cores) - 1).toString(16)
     /** The fastest cores as a bit mask. Left alone, Android often runs background work on the slow ones. */
     private val fast by lazy {
-        val f = (0 until Runtime.getRuntime().availableProcessors()).map { try { File("/sys/devices/system/cpu/cpu$it/cpufreq/cpuinfo_max_freq").readText().trim().toInt() } catch (_: Exception) { 0 } }
+        val f = (0 until cores).map { try { File("/sys/devices/system/cpu/cpu$it/cpufreq/cpuinfo_max_freq").readText().trim().toInt() } catch (_: Exception) { 0 } }
         val top = f.indices.filter { f[it] == f.max() }
-        (if (top.size >= 2) top.sumOf { 1 shl it } else (1 shl f.size) - 1).toString(16)
+        if (top.size >= 2) top.sumOf { 1L shl it }.toString(16) else all
     }
     private fun asset(c: Context, n: String) = c.assets.open(n).reader().use { it.readText() }
 
@@ -216,13 +224,14 @@ object Summarizer {
             val t0 = System.currentTimeMillis()
             // The conversation goes in through a pipe and the program's log is thrown away, so neither is ever written to storage
             val p = ProcessBuilder("$lib/libllama-completion.so", "-m", File(Store.models, "Notes/model.gguf").path, "-f", "/dev/stdin",
-                "--jinja", "-cnv", "-st", "-rea", "off", "--grammar-file", format.path, "-n", "1000", "-c", "4096", "-t", "${Store.llmThreads}", "-tb", "6", "-C", fast, "--cpu-strict", "1", "-Cb", "ff",
+                "--jinja", "-cnv", "-st", "-rea", "off", "--grammar-file", format.path, "-n", "1000", "-c", "4096", "-t", "${minOf(Store.llmThreads, cores)}", "-tb", "${(cores - 2).coerceIn(1, 8)}", "-C", fast, "--cpu-strict", "1", "-Cb", all,
                 "--temp", "0", "--no-display-prompt", "--simple-io", "--no-perf", "--no-warmup")
                 .redirectError(File("/dev/null"))
                 .apply { environment()["LD_LIBRARY_PATH"] = lib; environment()["HOME"] = c.cacheDir.path; directory(c.cacheDir) }.start()
             proc = p
             if (cancelled) p.destroyForcibly()
-            p.outputStream.use { it.write(prompt.toByteArray()) }
+            // Written on its own thread: were both pipes to fill up, writing first and reading later would wait forever
+            Thread { try { p.outputStream.use { it.write(prompt.toByteArray()) } } catch (_: java.io.IOException) {} }.start() // it stopped early; the exit code says so
             val killer = Thread { try { if (!p.waitFor(10, TimeUnit.MINUTES)) p.destroyForcibly() } catch (_: InterruptedException) {} }.apply { start() }
             val out = p.inputStream.bufferedReader().readText()
             val code = p.waitFor(); killer.interrupt()
