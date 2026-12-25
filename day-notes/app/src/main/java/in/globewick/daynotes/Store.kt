@@ -84,9 +84,18 @@ object Store {
         }.sortedBy { it.time }
     }
 
+    /** Bookmarked moments, one encrypted line each. */
+    @Synchronized fun mark(t: Long) {
+        val day = dayKey(t)
+        File(days, "$day.marks").appendText("\n" + Base64.encodeToString(Vault.seal("$t".toByteArray(), "marks:$day"), Base64.NO_WRAP) + "\n")
+        State.version++
+    }
+    @Synchronized fun marks(day: String): List<Long> = File(days, "$day.marks").takeIf { it.exists() }?.readLines()?.filter { it.isNotEmpty() }
+        ?.mapNotNull { try { String(Vault.open(Base64.decode(it, Base64.NO_WRAP), "marks:$day")).toLong() } catch (_: Exception) { null } }?.sorted() ?: emptyList()
+
     fun allDays(): List<String> = days.listFiles { f -> f.name.endsWith(".day") }?.map { it.nameWithoutExtension }?.sorted() ?: emptyList()
     fun search(q: String): List<Line> = allDays().reversed().flatMap { read(it) }.filter { it.text.contains(q, true) }.take(300)
-    @Synchronized fun deleteDay(day: String) { File(days, "$day.day").delete(); Audio.deleteDay(day); Notes.remove(day) }
+    @Synchronized fun deleteDay(day: String) { File(days, "$day.day").delete(); File(days, "$day.marks").delete(); Audio.deleteDay(day); Notes.remove(day) }
 
     fun modelNames(): List<String> = models.listFiles { f -> f.isDirectory && File(f, "tokens.txt").exists() }?.map { it.name }?.sorted() ?: emptyList()
     val model: String? get() = modelNames().let { n -> prefs.getString("model", null)?.takeIf { it in n } ?: n.find { it == "Fast" } ?: n.firstOrNull() }

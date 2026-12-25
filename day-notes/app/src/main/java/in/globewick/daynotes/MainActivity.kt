@@ -120,7 +120,7 @@ class MainActivity : Activity() {
     private lateinit var body: FrameLayout; private lateinit var title: TextView; private lateinit var nav: LinearLayout
     // Record page
     private lateinit var recordPage: View; private lateinit var rec: RecordButton; private lateinit var timer: TextView
-    private lateinit var status: TextView; private lateinit var pause: TextView; private lateinit var last: TextView; private lateinit var battery: TextView; private lateinit var teach: TextView
+    private lateinit var status: TextView; private lateinit var pause: TextView; private lateinit var mark: TextView; private lateinit var last: TextView; private lateinit var battery: TextView; private lateinit var teach: TextView
     private var progress: TextView? = null
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -168,13 +168,14 @@ class MainActivity : Activity() {
         timer = text("", 36f).apply { typeface = Typeface.create("sans-serif-light", Typeface.NORMAL); gravity = Gravity.CENTER; fontFeatureSettings = "tnum" }
         status = text("", 15f, p.accent).apply { gravity = Gravity.CENTER }
         pause = link("Pause") { if (State.recording) RecorderService.send(this, RecorderService.PAUSE) else start() }
+        mark = link("Bookmark") { Store.mark(System.currentTimeMillis()); Toast.makeText(this, "Bookmarked. You will find it in the summary.", Toast.LENGTH_SHORT).show() }
         last = text("", 15f, p.sub).apply { gravity = Gravity.CENTER; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
         battery = link("Allow it to run all day", p.accent) { askBattery() }
         teach = link("Teach it my voice") { voice() }
         return column().apply {
             gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(32), 0, dp(32), dp(12))
             addView(Space(context), lp(1, 0, 1f)); addView(timer, lp(MATCH, WRAP)); addView(status, lp(MATCH, WRAP, top = 6))
-            addView(rec, lp(dp(280), dp(280), top = 28, bottom = 12)); addView(pause, lp(WRAP, WRAP))
+            addView(rec, lp(dp(280), dp(280), top = 28, bottom = 12)); addView(LinearLayout(context).apply { addView(pause); addView(mark) }, lp(WRAP, WRAP))
             addView(Space(context), lp(1, 0, 1f)); addView(last, lp(MATCH, dp(44))); addView(teach, lp(WRAP, WRAP)); addView(battery, lp(WRAP, WRAP))
         }
     }
@@ -274,6 +275,7 @@ class MainActivity : Activity() {
             else -> State.recordNote.ifEmpty { "Ready for live recording" }
         }
         pause.text = if (on) "Pause" else "Resume"; pause.visibility = if (State.active) View.VISIBLE else View.INVISIBLE
+        mark.visibility = if (on) View.VISIBLE else View.GONE
     }
 
     private fun greeting() = when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) { in 5..11 -> "Good morning"; in 12..16 -> "Good afternoon"; else -> "Good evening" }
@@ -345,7 +347,7 @@ class MainActivity : Activity() {
             addView(link("\u203A", if (day < today) p.text else p.line) { move(1) }.apply { textSize = 24f; contentDescription = "Next day" })
         }, lp(MATCH, WRAP, bottom = 8))
         showProgress(list)
-        val talks = Notes.read(day)
+        val talks = Notes.read(day); val marks = Store.marks(day)
         val waiting = if (State.working.isEmpty() && !State.active) Summarizer.pending() else 0
         if (State.recordNote.isNotEmpty() && !State.active) list.addView(text(State.recordNote, 14f, p.red), lp(MATCH, WRAP, bottom = 8))
         if (waiting > 0) list.addView(link(if (waiting == 1) "Summarise 1 conversation" else "Summarise $waiting conversations") { RecorderService.send(this, RecorderService.NOTES) }.apply { background = ripple(p.card, 24) }, lp(MATCH, WRAP, bottom = 14))
@@ -357,6 +359,9 @@ class MainActivity : Activity() {
             addView(text("${fmt("h:mm", from)} \u2013 ${fmt("h:mm a", to)}", 13f, p.sub))
             addView(text(who.ifEmpty { title }, 20f, bold = true).apply { setOnClickListener { names(k, who) } }, lp(MATCH, WRAP, top = 4))
             if (who.isNotEmpty()) addView(text(title, 15f, p.sub), lp(MATCH, WRAP, top = 2))
+            val at = marks.filter { it in from..to + 60_000 }.map { m -> m to lines.lastOrNull { it.time <= m && m - it.time < 60_000 } }.distinctBy { it.second?.time ?: it.first }
+            if (at.isNotEmpty()) addView(text("Bookmarked", 14f, p.accent, true), lp(MATCH, WRAP, top = 14))
+            for ((m, l) in at) addView(text("${fmt("h:mm a", m)}  Nothing was said just before this", 16f).apply { if (l != null) { text = playable("${fmt("h:mm a", m)}  ${if (l.name.isEmpty()) "" else l.name + ": "}${l.text}", l, shelf); selectable() } }, lp(MATCH, WRAP, top = 6))
             val labelled = k.any { it.me.isNotEmpty() }
             for ((head, pts, color) in listOf(Triple("You said", k.flatMap { it.me }, p.accent), Triple(if (labelled) "Others said" else "What was said", k.flatMap { it.others }, p.live))) {
                 if (pts.isEmpty()) continue

@@ -66,7 +66,15 @@ object BoardMic {
     private fun add(s: ShortArray) { while (!q.offer(s)) { q.poll(); if (dropped++ == 0) Log.w("DayNotes", "wireless mic: sound is not being read fast enough, dropping the oldest") } }
 
     private fun packet(g: BluetoothGatt, b: ByteArray) = synchronized(lock) {
-        if (g !== gatt || b.size != Adpcm.BYTES) return // a late packet from an old connection must not set the counter
+        if (g !== gatt) return // a late packet from an old connection must not set the counter
+        // The mic does not send silence, only a sign of life every second
+        if (b.size == Adpcm.EVENT) {
+            heard = SystemClock.elapsedRealtime()
+            val t = System.currentTimeMillis() - ((b[1].toInt() and 255) or ((b[2].toInt() and 255) shl 8))
+            if (b[0].toInt() == 1 && State.recording) kotlin.concurrent.thread { Store.mark(t) }
+            return
+        }
+        if (b.size != Adpcm.BYTES) return
         val n = Adpcm.number(b)
         val miss = if (next < 0) 0 else (n - next) and 0xffff
         if (miss in 1..25) repeat(miss) { add(ShortArray(Adpcm.SAMPLES)) } // keep short gaps the right length
@@ -77,12 +85,12 @@ object BoardMic {
         if (++got % 3000 == 0) Log.i("DayNotes", "wireless mic: $got packets, $lost lost, $dropped dropped, ${q.size} waiting")
     }
 
-    /** Fills buf. False when nothing came for 3 seconds. Used by one thread at a time. */
+    /** Fills buf. False when nothing came for half a second: silence as long as the mic is [live]. Used by one thread at a time. */
     fun read(buf: ShortArray): Boolean {
         var o = 0
         while (o < buf.size) {
             if (seen != round) { seen = round; part = ShortArray(0) ; at = 0 } // the rest of a packet from before a reconnect
-            if (at >= part.size) { part = q.poll(3, TimeUnit.SECONDS) ?: return false; at = 0 }
+            if (at >= part.size) { part = q.poll(500, TimeUnit.MILLISECONDS) ?: run { part = ShortArray(0); at = 0; if (o == 0) return false; buf.fill(0, o); return true }; at = 0 }
             val k = minOf(buf.size - o, part.size - at)
             part.copyInto(buf, o, at, at + k); o += k; at += k
         }

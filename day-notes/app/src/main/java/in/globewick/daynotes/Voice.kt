@@ -94,7 +94,7 @@ object Voice {
                 if (stop) return ""
                 if (System.currentTimeMillis() - began > 120_000) return "I did not hear enough speech. Check the mic and try again."
                 var n = 0
-                if (wireless) { if (!BoardMic.read(buf)) return "The wireless mic stopped." }
+                if (wireless) { if (!BoardMic.read(buf)) { if (!BoardMic.live) return "The wireless mic stopped."; continue } }
                 else while (n < 512) { val k = ar!!.read(buf, n, 512 - n); if (k <= 0) return "The microphone stopped."; n += k }
                 vad.acceptWaveform(FloatArray(512) { buf[it] / 32768f })
                 while (!vad.empty()) { val s = vad.front().samples; vad.pop(); parts += s; got += s.size }

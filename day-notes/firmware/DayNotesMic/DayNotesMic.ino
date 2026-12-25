@@ -1,14 +1,20 @@
 // Day Notes Mic: Seeed XIAO nRF52840 Sense as a wireless microphone for the Day Notes app.
 // The mic is off until a phone that paired with the PIN (pin.h) asks for sound. Blue light = streaming.
-// Packet: number (u16), ADPCM start value (i16), ADPCM step index (u8), 320 samples as 160 bytes. 16 kHz, 50 packets a second.
+// Silence is not sent. While it is quiet, a short sign of life goes out every second instead.
+// Sound packet, 165 bytes: number (u16), ADPCM start value (i16), ADPCM step index (u8), 320 samples as 160 bytes. 16 kHz, 50 a second while someone speaks.
+// Event packet, 3 bytes: kind (0 = still here, 1 = bookmark), how many ms ago it happened (u16).
 #include <bluefruit.h>
 #include <PDM.h>
 #include "pin.h"
+#include "vad.h"
 #ifndef USB_TEST
 #define USB_TEST 0   // 1 = also send raw sound over USB when a computer sends 's'. Test builds only.
 #endif
 #ifndef MIC_GAIN
 #define MIC_GAIN 70  // half-dB steps, 40 = 0 dB, 80 = +20 dB
+#endif
+#ifndef MARK_PIN
+#define MARK_PIN D1  // optional push button between this pin and GND: bookmarks the moment. Nothing connected is fine.
 #endif
 
 #define SVC_UUID "c13bc353-7b37-42fc-80cb-75e17b674e79"
@@ -20,7 +26,11 @@ BLEDis dis;
 const uint32_t RING = 65536;            // 4 s of sound, rides out short radio dropouts
 static int16_t ring[RING];
 static volatile uint32_t head = 0;      // written by the mic interrupt
-static uint32_t tail = 0;
+static uint32_t tail = 0;               // next frame to send
+static uint32_t seen = 0;               // next frame to judge
+static Vad vad;
+static bool want = false, sending = false, marked = false;
+static uint32_t lastSent = 0, markAt = 0;
 static uint16_t seq = 0;
 static bool on = false;
 static uint32_t since = 0;              // when the current phone connected
@@ -61,17 +71,18 @@ void connected(uint16_t h) {
   c->requestPHY(BLE_GAP_PHY_2MBPS); c->requestDataLengthUpdate();
 }
 
-static void mic(bool want) {
-  if (want == on) return;
-  on = want;
-  if (want) { head = tail = 0; hpX = hpY = 0; pred = idx = 0; PDM.begin(1, 16000); PDM.setGain(MIC_GAIN); }
+static void mic(bool run) {
+  if (run == on) return;
+  on = run;
+  if (run) { head = tail = seen = 0; vad.reset(); want = sending = marked = false; lastSent = millis(); hpX = hpY = 0; pred = idx = 0; PDM.begin(1, 16000); PDM.setGain(MIC_GAIN); }
   else PDM.end();
-  digitalWrite(LED_BLUE, want ? LOW : HIGH);
+  digitalWrite(LED_BLUE, run ? LOW : HIGH);
 }
 
 void setup() {
   Serial.begin(115200);
   const int leds[] = {LED_RED, LED_GREEN, LED_BLUE}; for (int l : leds) { pinMode(l, OUTPUT); digitalWrite(l, HIGH); }
+  pinMode(MARK_PIN, INPUT_PULLUP);
   PDM.onReceive(onSound); PDM.setBufferSize(512);
   Bluefruit.configPrphConn(247, 12, 8, BLE_GATTC_WRITE_CMD_TX_QUEUE_SIZE_DEFAULT);
   Bluefruit.begin(1, 0);
@@ -80,7 +91,7 @@ void setup() {
   Bluefruit.setName("Day Notes Mic");
   Bluefruit.Security.setPIN(MIC_PIN);
   Bluefruit.Periph.setConnectCallback(connected);
-  dis.setModel("XIAO nRF52840 Sense"); dis.setFirmwareRev("1.0"); dis.begin();
+  dis.setModel("XIAO nRF52840 Sense"); dis.setFirmwareRev("1.1"); dis.begin();
   svc.begin();
   audio.setProperties(CHR_PROPS_NOTIFY);
   audio.setPermission(SECMODE_ENC_WITH_MITM, SECMODE_NO_ACCESS);
@@ -93,6 +104,29 @@ void setup() {
   Bluefruit.Advertising.setInterval(160, 800); // 100 ms, then 500 ms
   Bluefruit.Advertising.setFastTimeout(60);
   Bluefruit.Advertising.start(0);
+}
+
+static void event(uint16_t h, uint8_t kind, uint32_t ago) {
+  uint8_t p[3] = {kind, (uint8_t)ago, (uint8_t)(ago >> 8)};
+  if (audio.notify(h, p, sizeof p)) { lastSent = millis(); if (kind == 1) marked = false; }
+}
+
+// Notes a press while the mic is on, with a short green flash
+static void button() {
+  static bool was = false; static uint32_t changed = 0;
+  bool down = digitalRead(MARK_PIN) == LOW; uint32_t t = millis();
+  if (down != was && t - changed > 50) { was = down; changed = t; if (down && on) { marked = true; markAt = t; } }
+  digitalWrite(LED_GREEN, on && markAt && t - markAt < 150 ? LOW : HIGH);
+}
+
+// Judges everything heard so far
+static void judge() {
+  while (head - seen >= Vad::FRAME) {
+    float e = 0; for (int i = 0; i < Vad::FRAME; i++) { float x = ring[(seen + i) % RING]; e += x * x; }
+    want = vad.feed(sqrtf(e / Vad::FRAME)); seen += Vad::FRAME;
+    if (want) sending = true;
+    else if (!sending && seen - tail > Vad::PREROLL * Vad::FRAME) tail = seen - Vad::PREROLL * Vad::FRAME; // only the pre-roll waits
+  }
 }
 
 void loop() {
@@ -108,16 +142,23 @@ void loop() {
   if (!Serial.dtr()) ask = false;
   usb = ask && !phone;
 #endif
-  mic(phone || usb);
+  mic(phone || usb); button();
   if (!on) { delay(50); return; }
-  if (head - tail < 320) { delay(4); return; }
-  if (head - tail > RING - 2048) { uint32_t skip = (head - tail - 8000) / 320; tail += skip * 320; seq += skip; } // far behind: drop the oldest
+  if (head - tail > RING - 2048) { uint32_t skip = (head - tail - 8000) / 320; tail += skip * 320; seq += skip; if ((int32_t)(seen - tail) < 0) seen = tail; } // far behind: drop the oldest
   if (usb) {
+    if (head - tail < 320) { delay(4); return; }
     int16_t b[320]; for (int i = 0; i < 320; i++) b[i] = ring[(tail + i) % RING];
-    Serial.write((uint8_t*)b, sizeof b); tail += 320; return;
+    Serial.write((uint8_t*)b, sizeof b); tail += 320; seen = tail; return;
+  }
+  judge();
+  if (marked) event(h, 1, min(millis() - markAt, (uint32_t)65535));
+  if (sending && tail == seen && !want) sending = false; // all of it is out
+  if (!sending || tail == seen) {
+    if (millis() - lastSent > 1000) event(h, 0, 0);
+    delay(4); return;
   }
   uint8_t p[165]; p[0] = seq; p[1] = seq >> 8; p[2] = pred; p[3] = pred >> 8; p[4] = idx;
   for (int i = 0; i < 160; i++) { uint8_t a = encode(ring[tail++ % RING]); p[5 + i] = a | encode(ring[tail++ % RING]) << 4; }
-  seq++;
+  seq++; lastSent = millis();
   while (!audio.notify(h, p, sizeof p)) { if (!trusted(h) || !audio.notifyEnabled(h)) return; delay(5); }
 }

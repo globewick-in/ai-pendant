@@ -13,6 +13,7 @@ Made for Hindi, English and Hinglish.
 - **Fast.** Conversations are written up while you talk. In a test with a made-up meeting on a OnePlus Nord CE 2, the summary was ready 51 seconds after Stop.
 - **Private.** Transcripts and summaries are encrypted on the phone, and screenshots are blocked.
 - **Check by ear.** Tap Play on a line or a to-do to hear what was really said. The audio stays on the phone, encrypted, and is deleted after 48 hours. You can choose 24 or 72 hours, or have it deleted as soon as it is text (**⋯ → Keep audio**).
+- **Bookmarks.** Tap Bookmark in the app or its notification, and what was said at that moment stands at the top of the summary.
 - **Any mic.** The phone's own, a 3.5 mm clip-on, USB, or the optional wireless mic below.
 
 > Ask people before you record them. In many places the law requires it.
@@ -51,7 +52,13 @@ arduino-cli core install Seeeduino:nrf52 --additional-urls https://files.seeedst
 ./firmware/flash.sh                  # loads the board and prints its pairing PIN
 ```
 
-Then in the app: **⋯ → Connect wireless mic**. The board only sends sound to a phone paired with the PIN. Its mic is off unless that phone is recording, and a blue light shows when it is on. If it goes out of range, the app switches to a mic on the phone. Needs Android 12 or newer.
+Then in the app: **⋯ → Connect wireless mic**. The board only sends sound to a phone paired with the PIN. Its mic is off unless that phone is recording, and a blue light shows when it is on. It only sends while someone is speaking. If it goes out of range, the app switches to a mic on the phone. Needs Android 12 or newer.
+
+To bookmark from the mic itself, connect a push button between pin D1 and GND. A short green flash confirms it. This is optional.
+
+Update the app before the mic: older versions of the app take silence for a lost connection.
+
+The speech detector can be tested without a board, see `firmware/test/vad_test.cpp`.
 
 ## Good to know
 

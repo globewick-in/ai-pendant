@@ -31,7 +31,7 @@ import kotlin.math.sqrt
 /** Listens, keeps only speech, and queues it. The notification stays up the whole time. */
 class RecorderService : Service() {
     companion object {
-        const val START = "start"; const val PAUSE = "pause"; const val STOP = "stop"; const val NOTES = "notes"; const val CANCEL = "cancel"
+        const val START = "start"; const val PAUSE = "pause"; const val STOP = "stop"; const val NOTES = "notes"; const val CANCEL = "cancel"; const val MARK = "mark"
         fun send(c: Context, a: String) = c.startForegroundService(Intent(c, RecorderService::class.java).setAction(a))
     }
     @Volatile private var run = false
@@ -41,6 +41,7 @@ class RecorderService : Service() {
 
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
         val a = i?.action ?: START
+        if (a == MARK) { if (State.recording) Store.mark(System.currentTimeMillis()) else if (!State.active && State.working.isEmpty()) stopSelf(); return START_NOT_STICKY }
         if (a == START) State.recordNote = ""
         val mic = a == START || a == PAUSE
         startForeground(1, if (mic) note(a == START) else busy(), if (mic) micType() else summaryType())
@@ -123,6 +124,7 @@ class RecorderService : Service() {
             .setContentText(if (on) "Speech is turned into text on this phone" else State.recordNote.ifEmpty { "The microphone is off" })
             .setForegroundServiceBehavior2()
             .addAction(Notification.Action.Builder(null, if (on) "Pause" else "Resume", act(if (on) PAUSE else START, 1)).build())
+            .apply { if (on) addAction(Notification.Action.Builder(null, "Bookmark", PendingIntent.getService(this@RecorderService, 3, Intent(this@RecorderService, RecorderService::class.java).setAction(MARK), PendingIntent.FLAG_IMMUTABLE)).build()) }
             .addAction(Notification.Action.Builder(null, "Stop", act(STOP, 2)).build()).build()
     }
     private fun Notification.Builder.setForegroundServiceBehavior2() = apply {
@@ -173,7 +175,7 @@ class RecorderService : Service() {
             while (run) {
                 // The wireless mic when its sound is arriving, otherwise a mic on the phone
                 val phone = if (BoardMic.live) { ar?.let { it.stop(); it.release() }; ar = null; null } else ar ?: phoneMic().also { ar = it }
-                if (phone == null) { if (!BoardMic.read(buf)) continue }
+                if (phone == null) { if (!BoardMic.read(buf)) { State.level = 0f; if (BoardMic.live) State.source = "Wireless mic"; continue } }
                 else { var got = 0; while (got < 512) { val k = phone.read(buf, got, 512 - got); check(k > 0) { "microphone read error $k" }; got += k } }
                 val f = FloatArray(512) { buf[it] / 32768f }
                 var e = 0f; for (x in f) e += x * x
