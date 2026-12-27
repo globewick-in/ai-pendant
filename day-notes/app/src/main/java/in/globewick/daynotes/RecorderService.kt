@@ -32,32 +32,47 @@ import kotlin.math.sqrt
 class RecorderService : Service() {
     companion object {
         const val START = "start"; const val PAUSE = "pause"; const val STOP = "stop"; const val NOTES = "notes"; const val CANCEL = "cancel"
+        /** Records whenever the wireless mic is there, and never uses the phone's own mic. */
+        const val AUTO = "auto"
+        /** Saves the current recording and goes straight on with the next. */
+        const val NEXT = "next"
+        /** The phone's own mic is only for people without a wireless one. Otherwise nobody could tell which of the two was heard. */
+        val phoneToo get() = !BoardMic.paired
+        /** Called when the app opens, after a restart of the phone or an update, and every hour. */
+        fun auto(c: Context) {
+            if (!Store.auto || State.active || State.working.isNotEmpty() || !BoardMic.supported || !BoardMic.paired || !BoardMic.allowed) return
+            try { send(c, AUTO) } catch (e: Exception) { Log.w("DayNotes", "could not start by itself", e) }
+        }
         fun send(c: Context, a: String) = c.startForegroundService(Intent(c, RecorderService::class.java).setAction(a))
     }
     @Volatile private var run = false
+    @Volatile private var cut = false
     private var worker: Thread? = null
 
     override fun onBind(i: Intent?) = null
 
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
-        val a = i?.action ?: START
-        if (a == START) State.recordNote = ""
-        val mic = a == START || a == PAUSE
-        startForeground(1, if (mic) note(a == START) else busy(), if (mic) micType() else summaryType())
+        val a = i?.action ?: AUTO // the system restarted us
+        val go = a == START || a == AUTO || a == NEXT
+        if (a == NEXT) cut = true
+        if (go) State.recordNote = ""
+        if (a == START) Store.auto = true else if (a == PAUSE || a == STOP) { Store.auto = false; if (State.active) MicLog.stop() }
+        val mic = go || a == PAUSE
+        if (go && worker?.isAlive != true) State.waiting = !phoneToo && !BoardMic.live
+        startForeground(1, if (mic) note(go) else busy(), if (mic) micType() else summaryType())
         if (mic) State.active = true
         when (a) {
-            START -> if (worker?.isAlive != true) { run = true; State.recording = true; State.since = SystemClock.elapsedRealtime(); worker = thread(name = "recorder") { capture() }; early() }
+            START, AUTO, NEXT -> if (worker?.isAlive != true) { run = true; State.recording = true; State.since = SystemClock.elapsedRealtime(); worker = thread(name = "recorder") { capture() }; early() }
             PAUSE -> halt()
             STOP -> { halt(); State.active = false; State.recordedMs = 0; summarise() }
             NOTES -> summarise()
             CANCEL -> { Summarizer.cancel(); if (summary?.isAlive != true) finish() }
         }
-        return if (a == STOP || a == NOTES) START_REDELIVER_INTENT else START_NOT_STICKY // finish the summary even if the system restarts us
+        return if (a == STOP || a == NOTES) START_REDELIVER_INTENT else if (go && BoardMic.paired) START_STICKY else START_NOT_STICKY // finish the summary even if the system restarts us
     }
 
     /** Android refuses connectedDevice unless the app may use Bluetooth, so it is only added when there is a wireless mic. */
-    private fun micType() = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
-        if (BoardMic.supported && BoardMic.paired && BoardMic.allowed) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+    private fun micType() = if (BoardMic.supported && BoardMic.paired && BoardMic.allowed) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
     /** Summaries run with the mic off and are no kind of data transfer. Before Android 14 a service could do without a type. */
     private fun summaryType() = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
 
@@ -110,8 +125,11 @@ class RecorderService : Service() {
     }
     private fun busy() = builder().setSmallIcon(R.drawable.ic_note).setOngoing(true).setContentTitle("Preparing your day").setContentText("The microphone is off").setProgress(0, 0, true).build()
 
-    private fun halt() { if (State.recording) State.recordedMs += SystemClock.elapsedRealtime() - State.since; run = false; worker?.join(3000); State.recording = false; State.level = 0f; State.speech = false }
+    private fun halt() { run = false; worker?.join(3000); bank(); State.recording = false; State.waiting = false; State.level = 0f; State.speech = false }
     override fun onDestroy() { halt(); State.active = false; State.recordedMs = 0; helper?.interrupt(); Summarizer.cancel(); super.onDestroy() }
+
+    /** Adds the current stretch to the time shown. */
+    private fun bank() { if (State.recording && !State.waiting) State.recordedMs += SystemClock.elapsedRealtime() - State.since; State.since = SystemClock.elapsedRealtime() }
 
     private fun note(on: Boolean): Notification {
         val nm = getSystemService(NotificationManager::class.java)
@@ -119,11 +137,11 @@ class RecorderService : Service() {
         fun act(a: String, n: Int) = PendingIntent.getForegroundService(this, n, Intent(this, RecorderService::class.java).setAction(a), PendingIntent.FLAG_IMMUTABLE)
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, "rec").setSmallIcon(R.drawable.ic_stat).setOngoing(true).setContentIntent(open)
-            .setContentTitle(if (on) "Recording conversations" else "Recording paused")
-            .setContentText(if (on) "Speech is turned into text on this phone" else State.recordNote.ifEmpty { "The microphone is off" })
+            .setContentTitle(if (on && State.waiting) "Waiting for the wireless mic" else if (on) "Recording conversations" else "Recording paused")
+            .setContentText(if (on && State.waiting) "Recording starts by itself when it is in range" else if (on) "Speech is turned into text on this phone" else State.recordNote.ifEmpty { "The microphone is off" })
             .setForegroundServiceBehavior2()
             .addAction(Notification.Action.Builder(null, if (on) "Pause" else "Resume", act(if (on) PAUSE else START, 1)).build())
-            .addAction(Notification.Action.Builder(null, "Stop", act(STOP, 2)).build()).build()
+            .addAction(Notification.Action.Builder(null, if (phoneToo) "Stop" else "Save and start new", act(if (phoneToo) STOP else NEXT, if (phoneToo) 2 else 3)).build()).build()
     }
     private fun Notification.Builder.setForegroundServiceBehavior2() = apply {
         if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
@@ -132,7 +150,7 @@ class RecorderService : Service() {
     @SuppressLint("MissingPermission", "WakelockTimeout")
     private fun capture() {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) // a summary may be running at the same time
-        val wl = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "daynotes:rec")
+        val wl = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "daynotes:rec").apply { setReferenceCounted(false) }
         val am = getSystemService(AudioManager::class.java)
         var ar: AudioRecord? = null; var vad: Vad? = null
         var base = 0L
@@ -168,13 +186,35 @@ class RecorderService : Service() {
             if (r.state != AudioRecord.STATE_INITIALIZED) { r.release(); error("microphone unavailable") }
             r.startRecording(); return r
             }
-            base = System.currentTimeMillis()
-            val buf = ShortArray(512); var n = 0
+            base = System.currentTimeMillis(); Store.recordingUntil(base); Store.recordingFrom(base)
+            val buf = ShortArray(512); var n = 0; var away = 0L; var day = Store.dayKey(base); var same = 0; var before: Short = 0
+            if (!phoneToo) { MicLog.begin(); if (!State.waiting) MicLog.on() }
             while (run) {
+                val wait = !phoneToo && !BoardMic.live
+                if (wait != State.waiting) {
+                    bank(); State.waiting = wait
+                    if (wait) { vad.flush(); drain(vad); State.level = 0f; State.speech = false } // what was being said when it left
+                    if (!phoneToo) { if (wait) MicLog.off() else MicLog.on() }
+                    getSystemService(NotificationManager::class.java).notify(1, note(true))
+                }
+                if (wait) {
+                    ar?.let { it.stop(); it.release() }; ar = null
+                    // Nothing to do until it is back, so let the phone sleep. A connection wakes it.
+                    val now = SystemClock.elapsedRealtime(); if (away == 0L) away = now
+                    if (now - away > 120_000 && wl.isHeld) wl.release()
+                    MicLog.away(); if (n++ % 40 == 0) MicLog.beat()
+                    Thread.sleep(250); continue
+                }
+                if (cut) { cut = false; vad.flush(); drain(vad); Store.cut(System.currentTimeMillis()); State.recordedMs = 0; State.since = SystemClock.elapsedRealtime() }
+                if (away != 0L) { away = 0; wl.acquire() }
                 // The wireless mic when its sound is arriving, otherwise a mic on the phone
                 val phone = if (BoardMic.live) { ar?.let { it.stop(); it.release() }; ar = null; null } else ar ?: phoneMic().also { ar = it }
                 if (phone == null) { if (!BoardMic.read(buf)) continue }
                 else { var got = 0; while (got < 512) { val k = phone.read(buf, got, 512 - got); check(k > 0) { "microphone read error $k" }; got += k } }
+                if (phone == null) { // a working mic always has some noise in it
+                    if (buf.all { it == before }) { if (++same == 30 * Store.RATE / 512) MicLog.flat() } else same = 0
+                    before = buf[511]
+                }
                 val f = FloatArray(512) { buf[it] / 32768f }
                 var e = 0f; for (x in f) e += x * x
                 State.level = sqrt(e / 512)
@@ -185,7 +225,9 @@ class RecorderService : Service() {
                 // Mics differ slightly in speed and gaps can occur, so keep the clock right between sentences
                 if (!State.speech) base = System.currentTimeMillis() - total * 1000L / Store.RATE
                 if (n++ % 30 == 0) { // about once a second
-                    if (phone == null) State.source = "Wireless mic" else {
+                    MicLog.beat()
+                    Store.dayKey(System.currentTimeMillis()).let { if (it != day) { day = it; State.recordedMs = 0; State.since = SystemClock.elapsedRealtime() } }
+                    if (phone == null) State.source = "Wireless mic" + Saved.progress.let { if (it < 0) "" else ", getting saved sound $it%" } else {
                     val ext = am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type in listOf(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE) }
                     if (phone.preferredDevice?.id != ext?.id) phone.preferredDevice = ext
                     val muted = phone.activeRecordingConfiguration?.isClientSilenced == true
@@ -194,7 +236,7 @@ class RecorderService : Service() {
                         AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> "USB mic"
                         AudioDeviceInfo.TYPE_BUILTIN_MIC -> "Phone mic"
                         else -> "Other mic"
-                    } + if (muted) " (muted by a call or another app)" else if (BoardMic.paired) " (wireless mic not connected)" else ""
+                    } + if (muted) " (muted by a call or another app)" else if (BoardMic.keeping) " (wireless mic is away and saving)" else if (BoardMic.paired) " (wireless mic not connected)" else ""
                     }
                     check(filesDir.usableSpace > 1_000_000_000L) { "less than 1 GB of storage left" }
                 }
@@ -204,11 +246,18 @@ class RecorderService : Service() {
             State.recordNote = "Stopped: ${e.message}"
         } finally {
             try { vad?.let { it.flush(); drain(it) } } catch (e: Throwable) { Log.e("DayNotes", "flush", e) }
-            BoardMic.end()
+            BoardMic.end(); Store.recordingUntil(System.currentTimeMillis())
             try { ar?.stop() } catch (_: Throwable) {}
-            ar?.release(); vad?.release(); wl.release()
+            ar?.release(); vad?.release(); if (wl.isHeld) wl.release()
             State.level = 0f; State.speech = false
-            if (run) { run = false; State.recordedMs += SystemClock.elapsedRealtime() - State.since; State.recording = false; getSystemService(NotificationManager::class.java).notify(1, note(false)) }
+            if (run) { run = false; bank(); State.recording = false; State.waiting = false
+                Handler(Looper.getMainLooper()).postDelayed({ if (Store.auto && State.active && !State.recording && BoardMic.paired) send(this, AUTO) }, 60_000) // try again
+                getSystemService(NotificationManager::class.java).notify(1, note(false)) }
         }
     }
+}
+
+/** After a restart of the phone or an update of the app. */
+class Restart : android.content.BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) { if (i.action == Intent.ACTION_BOOT_COMPLETED || i.action == Intent.ACTION_MY_PACKAGE_REPLACED) RecorderService.auto(c) }
 }

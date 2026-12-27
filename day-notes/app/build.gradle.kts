@@ -4,7 +4,7 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "in.globewick.daynotes"
-        minSdk = 29; targetSdk = 34; versionCode = 8; versionName = "0.7"
+        minSdk = 29; targetSdk = 34; versionCode = 23; versionName = "0.22"
         ndk { abiFilters += "arm64-v8a" }
     }
     // The build people use is not debuggable, so files cannot be read over USB. Same key as before, so it installs over older versions.

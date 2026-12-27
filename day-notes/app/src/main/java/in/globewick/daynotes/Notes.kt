@@ -129,7 +129,7 @@ object Summarizer {
             if (!State.active) return
             cancelled = false
             try {
-                val j = todo().firstOrNull { it.closed }
+                val j = Saved.waitFrom.let { w -> todo().firstOrNull { it.closed && it.lines.last().let { l -> l.time + l.durMs } < w } }
                 if (j != null) work { Notes.put(j.day, summarise(c, j.lines)) } else joinable(false)?.let { (d, p) -> work { join(c, d, p) } }
             } catch (e: Throwable) { if (!cancelled) Log.e("DayNotes", "early summary failed", e); throw e }
         }

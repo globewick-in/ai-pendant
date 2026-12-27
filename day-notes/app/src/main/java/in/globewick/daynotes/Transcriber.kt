@@ -8,6 +8,7 @@ import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineNemoEncDecCtcModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import java.io.File
 import kotlin.concurrent.thread
@@ -26,7 +27,41 @@ object Transcriber {
         thread(name = "transcriber") { loop(c.applicationContext) }
     }
 
-    private fun unload() { rec?.release(); rec = null; loadedKey = "" }
+    private fun unload() { rec?.release(); rec = null; loadedKey = ""; eng?.release(); eng = null }
+
+    // English has its own model, loaded when English is first spoken
+    private var eng: OfflineRecognizer? = null; private var engAt = 0L
+    private fun english(): OfflineRecognizer? {
+        engAt = SystemClock.elapsedRealtime(); eng?.let { return it }
+        val d = File(Store.models, "English"); if (!Store.hasEnglish) return null
+        State.engine = "Loading English"
+        return OfflineRecognizer(null, OfflineRecognizerConfig(modelConfig = OfflineModelConfig(transducer = OfflineTransducerModelConfig(encoder = File(d, "encoder.onnx").path, decoder = File(d, "decoder.onnx").path, joiner = File(d, "joiner.onnx").path),
+            tokens = File(d, "tokens.txt").path, numThreads = Store.threads, modelType = "nemo_transducer"))).also { eng = it }
+    }
+    /** The Hindi model skips whole sentences when it gets more than about 15 s at once, so long talk is cut at its quietest moments. */
+    private fun pieces(x: FloatArray): List<FloatArray> {
+        val f = 320; val e = FloatArray(x.size / f) { t -> var s = 0f; for (i in t * f until t * f + f) s += x[i] * x[i]; s }
+        val out = mutableListOf<FloatArray>(); var i = 0; val most = 500 // 10 s
+        while (e.size - i > most) {
+            var best = i + most * 6 / 10; var low = Float.MAX_VALUE
+            for (k in i + most * 6 / 10..i + most - 10) { var s = 0f; for (j in k until k + 10) s += e[j]; if (s < low) { low = s; best = k + 5 } }
+            out += x.copyOfRange(i * f, best * f); i = best
+        }
+        val rest = x.copyOfRange(i * f, x.size); if (rest.size > Store.RATE / 4 || out.isEmpty()) out += rest
+        return out
+    }
+    /** Hindi, Hinglish or English, whichever was spoken. */
+    private fun live(r: OfflineRecognizer, x: FloatArray): String {
+        val said = mutableListOf<Pair<Boolean, String>>() // English?, text
+        for (p in pieces(x)) {
+            val h = hear(r, p); if (h.isEmpty()) continue
+            val e = if (Store.hasEnglish && Lang.maybeEnglish(h)) english()?.let { hear(it, p) } ?: "" else ""
+            val en = Store.hasEnglish && Lang.isEnglish(h, e, p.size * 1000L / Store.RATE); val t = if (en) e else h
+            if (said.isNotEmpty() && said.last().first == en) said[said.size - 1] = en to said.last().second + " " + t else said += en to t
+        }
+        return said.joinToString(" ") { (en, t) -> if (en || !Store.hasEnglish) t else Lang.write(t) }
+    }
+    private fun hear(r: OfflineRecognizer, part: FloatArray): String { val s = r.createStream(); return try { s.setOption("max_tokens_per_second", "25"); s.acceptWaveform(part, Store.RATE); r.decode(s); r.getResult(s).text.trim() } finally { s.release() } }
 
     private fun recognizer(model: String): OfflineRecognizer {
         val key = "$model|${Store.threads}"
@@ -55,6 +90,7 @@ object Transcriber {
             try {
                 if (purged == 0L || SystemClock.elapsedRealtime() - purged > 600_000) { purged = SystemClock.elapsedRealtime(); Audio.purge() }
                 if (hold) { if (rec != null) unload(); Thread.sleep(300); continue }
+                if (eng != null && SystemClock.elapsedRealtime() - engAt > 180_000) { eng?.release(); eng = null }
                 f = Store.pending().firstOrNull()
                 val model = Store.model
                 val wait = when {
@@ -79,9 +115,8 @@ object Transcriber {
                 val pcm = Store.readClip(cur)
                 val t0 = SystemClock.elapsedRealtime()
                 val lines = Voice.split(pcm).mapNotNull { pc ->
-                    val s = r.createStream()
                     val part = if (pc.from == 0 && pc.to == pcm.size) pcm else pcm.copyOfRange(pc.from, pc.to)
-                    val text = try { s.setOption("max_tokens_per_second", "25"); s.acceptWaveform(part, Store.RATE); r.decode(s); r.getResult(s).text.trim() } finally { s.release() }
+                    val text = if (model == "Fast") live(r, part) else hear(r, part)
                     // Whisper writes things like [Music] or (silence) for non-speech
                     if (text.any { it.isLetterOrDigit() } && !Regex("^[\\[(].*[\\])]$").matches(text))
                         Line(Store.startOf(cur) + pc.from * 1000L / Store.RATE, part.size * 1000L / Store.RATE, text, pc.who) else null

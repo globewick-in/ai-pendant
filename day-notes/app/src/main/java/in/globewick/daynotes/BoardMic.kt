@@ -56,6 +56,33 @@ object BoardMic {
     /** True while sound is arriving. */
     val live get() = heard != 0L && SystemClock.elapsedRealtime() - heard < 3000
 
+    // Battery, as told by the mic: in its advert when idle, between the sound packets when in use
+    @Volatile private var told = 0L
+    @Volatile var percent = 0; private set
+    @Volatile var plugged = false; private set
+    @Volatile var charging = false; private set
+    /** True while the battery reading is fresh. */
+    val batteryKnown get() = paired && told != 0L && SystemClock.elapsedRealtime() - told < 45_000
+    private fun battery(b: ByteArray) {
+        percent = (b[0].toInt() and 0xff).coerceAtMost(100); plugged = b[1].toInt() and 1 != 0; charging = b[1].toInt() and 2 != 0
+        told = SystemClock.elapsedRealtime()
+    }
+    private var looking: ScanCallback? = null; private var lookedAt = 0L
+    /** Called often while the app is on screen. Listens for the mic's advert, and starts over when nothing comes. */
+    fun look() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lookedAt < 20_000 || (looking != null && now - told < 20_000)) return
+        if (!supported || !paired || !allowed || !bluetoothOn) return
+        stopLooking(); lookedAt = now
+        val a = address ?: return
+        val cb = object : ScanCallback() { override fun onScanResult(t: Int, r: ScanResult) { r.scanRecord?.getManufacturerSpecificData(0xFFFF)?.let { if (it.size == 2) battery(it) } } }
+        try { adapter?.bluetoothLeScanner?.startScan(listOf(ScanFilter.Builder().setDeviceAddress(a).build()), ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build(), cb); looking = cb } catch (e: Exception) { Log.w("DayNotes", "battery", e) }
+    }
+    fun stopLooking() { looking?.let { try { adapter?.bluetoothLeScanner?.stopScan(it) } catch (_: Exception) {} }; looking = null; lookedAt = 0 }
+
+    /** Everything that is not live sound. */
+    private fun extra(b: ByteArray): Boolean { when (b.size) { 2 -> battery(b); Saved.PAGE -> Saved.page(b); Saved.INFO -> Saved.info(b); else -> return false }; return true }
+
     /** Forgets everything about the last connection, so the next one starts counting afresh. */
     private fun reset() = synchronized(lock) {
         if (got > 0) Log.i("DayNotes", "wireless mic: connection ended after $got packets, $lost lost, $dropped dropped")
@@ -66,14 +93,15 @@ object BoardMic {
     private fun add(s: ShortArray) { while (!q.offer(s)) { q.poll(); if (dropped++ == 0) Log.w("DayNotes", "wireless mic: sound is not being read fast enough, dropping the oldest") } }
 
     private fun packet(g: BluetoothGatt, b: ByteArray) = synchronized(lock) {
-        if (g !== gatt || b.size != Adpcm.BYTES) return // a late packet from an old connection must not set the counter
+        if (g === gatt) linked = SystemClock.elapsedRealtime()
+        if (g !== gatt || extra(b) || b.size != Adpcm.BYTES) return // a late packet from an old connection must not set the counter
         val n = Adpcm.number(b)
         val miss = if (next < 0) 0 else (n - next) and 0xffff
         if (miss in 1..25) repeat(miss) { add(ShortArray(Adpcm.SAMPLES)) } // keep short gaps the right length
         if (next >= 0) lost += miss
         next = (n + 1) and 0xffff
         add(Adpcm.decode(b))
-        heard = SystemClock.elapsedRealtime()
+        heard = SystemClock.elapsedRealtime(); lastSound = heard
         if (++got % 3000 == 0) Log.i("DayNotes", "wireless mic: $got packets, $lost lost, $dropped dropped, ${q.size} waiting")
     }
 
@@ -92,9 +120,15 @@ object BoardMic {
     // Connection
     @Volatile private var gatt: BluetoothGatt? = null
     @Volatile private var want = false
+    @Volatile private var linked = 0L // last sign of life of a connection, 0 when there is none
     private var wasOn = true
 
+    /** True when sound came from it since recording started, so it is keeping sound itself now that it is away. */
+    val keeping get() = lastSound != 0L && !live && SystemClock.elapsedRealtime() - lastSound < 16 * 60_000
+    @Volatile private var lastSound = 0L
+    val leftAt get() = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - lastSound) - 5000
     fun begin(): Boolean {
+        lastSound = 0
         if (!supported || !paired || !allowed) return false
         h.post { if (!want) { want = true; wasOn = bluetoothOn; connect(); h.postDelayed(watch, 5000) } }
         return true
@@ -102,7 +136,7 @@ object BoardMic {
     fun end() { h.post { want = false; h.removeCallbacksAndMessages(null); close() } }
     fun waitLive(ms: Long): Boolean { val t = SystemClock.elapsedRealtime(); while (!live && SystemClock.elapsedRealtime() - t < ms) Thread.sleep(50); return live }
 
-    private fun close() { try { gatt?.disconnect(); gatt?.close() } catch (_: Exception) {}; gatt = null; reset() }
+    private fun close() { try { gatt?.disconnect(); gatt?.close() } catch (_: Exception) {}; gatt = null; linked = 0; reset() }
     private fun connect() {
         close(); if (!want || !bluetoothOn) return
         val a = address ?: return; val ad = adapter ?: return
@@ -114,6 +148,7 @@ object BoardMic {
         if (!want) return
         val on = bluetoothOn
         if (on && !wasOn) connect() else if (!on) heard = 0
+        else if (linked != 0L && SystemClock.elapsedRealtime() - linked > 30_000) { Log.w("DayNotes", "wireless mic: connected but silent, connecting again"); connect() }
         wasOn = on; h.postDelayed(this, 5000)
     } }
 
@@ -121,7 +156,9 @@ object BoardMic {
         private fun mine(g: BluetoothGatt, f: () -> Unit) = h.post { if (g === gatt) f() }
         private fun retry(g: BluetoothGatt, why: String) = mine(g) { Log.i("DayNotes", "wireless mic: $why"); close(); again(2000) }
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, s: Int) {
-            if (s == BluetoothProfile.STATE_CONNECTED) mine(g) { if (!g.requestMtu(247)) retry(g, "mtu refused") } else if (s == BluetoothProfile.STATE_DISCONNECTED) retry(g, "disconnected $status")
+            // The phone may be asleep: keep it awake until sound flows, or until the next try is under way
+            app.getSystemService(android.os.PowerManager::class.java).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "daynotes:connect").acquire(30_000)
+            if (s == BluetoothProfile.STATE_CONNECTED) mine(g) { linked = SystemClock.elapsedRealtime(); if (!g.requestMtu(247)) retry(g, "mtu refused") } else if (s == BluetoothProfile.STATE_DISCONNECTED) retry(g, "disconnected $status")
         }
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) { mine(g) { if (mtu < Adpcm.BYTES + 3 || !g.discoverServices()) retry(g, "mtu $mtu") } }
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) { mine(g) {
@@ -172,7 +209,7 @@ object BoardMic {
     /** Android has no official way to unpair, so this can fail. False when the user has to finish in Bluetooth settings. */
     fun forget(): Boolean {
         val a = address ?: return true
-        end(); Store.prefs.edit().remove("mic").apply()
+        end(); Store.prefs.edit().remove("mic").apply(); told = 0
         return try {
             val d = adapter?.getRemoteDevice(a) ?: return false
             d.bondState == BluetoothDevice.BOND_NONE || d.javaClass.getMethod("removeBond").invoke(d) == true
