@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
-    <!-- Old audio must also expire after a restart of the phone -->
+    <!-- Old audio must also expire, and recording go on, after a restart of the phone -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <!-- Wireless mic -->
@@ -18,6 +18,12 @@
     <application android:name=".App" android:label="Day Notes" android:icon="@drawable/ic_mic" android:allowBackup="false" android:dataExtractionRules="@xml/no_copy" android:fullBackupContent="false"
         android:theme="@android:style/Theme.DeviceDefault">
         <service android:name=".PurgeJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"/>
+        <receiver android:name=".Restart" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="stateHidden|adjustResize">
             <intent-filter>

@@ -57,6 +57,20 @@ object Store {
         Vault.save(File(queue, "${startMs}_0.clip"), Vault.seal(b.array(), "clip:$startMs"))
     }
 
+    // When recording was on, for sound that arrives later: whatever was said while paused or stopped is dropped
+    /** Record by itself whenever the wireless mic is there. Pause and Stop turn it off, recording turns it on again. */
+    var auto: Boolean get() = prefs.getBoolean("auto", true); set(v) { prefs.edit().putBoolean("auto", v).apply() }
+    /** Take noise out when a recording is played. What is stored stays as it was. */
+    var cleanSound: Boolean get() = prefs.getBoolean("clean", true); set(v) { prefs.edit().putBoolean("clean", v).apply() }
+    /** Moments at which the user ended one recording and the next began. */
+    @Synchronized fun cut(t: Long) { prefs.edit().putString("cuts", (cuts().filter { it > t - 4 * 86_400_000L } + t).joinToString(";")).apply(); State.version++ }
+    fun cuts() = (prefs.getString("cuts", "") ?: "").split(';').mapNotNull { it.toLongOrNull() }
+    @Synchronized fun recordingFrom(t: Long) { spans(spans().filter { it.second > t - 86_400_000 } + (t to Long.MAX_VALUE)) }
+    @Synchronized fun recordingUntil(t: Long) { spans(spans().map { if (it.second == Long.MAX_VALUE) it.first to t else it }) }
+    @Synchronized fun wasRecording(t: Long) = spans().any { t in it.first..it.second }
+    private fun spans() = (prefs.getString("spans", "") ?: "").split(';').filter { it.isNotEmpty() }.map { it.split('-').let { p -> p[0].toLong() to p[1].toLong() } }
+    private fun spans(l: List<Pair<Long, Long>>) { prefs.edit().putString("spans", l.joinToString(";") { "${it.first}-${it.second}" }).apply() }
+
     fun readClip(f: File): FloatArray {
         val sb = ByteBuffer.wrap(Vault.open(f.readBytes(), "clip:${startOf(f)}")).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
         return FloatArray(sb.remaining()) { sb.get(it) / 32768f }
@@ -88,7 +102,8 @@ object Store {
     fun search(q: String): List<Line> = allDays().reversed().flatMap { read(it) }.filter { it.text.contains(q, true) }.take(300)
     @Synchronized fun deleteDay(day: String) { File(days, "$day.day").delete(); Audio.deleteDay(day); Notes.remove(day) }
 
-    fun modelNames(): List<String> = models.listFiles { f -> f.isDirectory && File(f, "tokens.txt").exists() }?.map { it.name }?.sorted() ?: emptyList()
+    fun modelNames(): List<String> = models.listFiles { f -> f.isDirectory && f.name != "English" && File(f, "tokens.txt").exists() }?.map { it.name }?.sorted() ?: emptyList()
+    val hasEnglish: Boolean get() = File(models, "English/tokens.txt").exists()
     val model: String? get() = modelNames().let { n -> prefs.getString("model", null)?.takeIf { it in n } ?: n.find { it == "Fast" } ?: n.firstOrNull() }
     val keepScreenOn: Boolean get() = prefs.getBoolean("screen", false)
     val llmThreads: Int get() = prefs.getInt("llmThreads", 2)

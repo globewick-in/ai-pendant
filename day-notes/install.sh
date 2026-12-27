@@ -10,8 +10,8 @@ DBG=app/build/outputs/apk/debug/app-debug.apk; REL=app/build/outputs/apk/release
 if [ "${MODELS:-0}" != 1 ]; then "${A[@]}" install -r $REL; exit; fi
 "${A[@]}" install -r $DBG
 trap '"${A[@]}" shell rm -rf $T; "${A[@]}" install -r $REL' EXIT   # always finish on the secure build
-"${A[@]}" shell "run-as $PK mkdir -p files/models/Fast files/models/Accurate files/models/Notes files/queue"
-for f in silero_vad.onnx voice.onnx Fast/model.onnx Fast/tokens.txt Accurate/encoder.onnx Accurate/decoder.onnx Accurate/tokens.txt Notes/model.gguf; do
+"${A[@]}" shell "run-as $PK mkdir -p files/models/Fast files/models/Accurate files/models/English files/models/Notes files/queue"
+for f in silero_vad.onnx voice.onnx Fast/model.onnx Fast/tokens.txt English/encoder.onnx English/decoder.onnx English/joiner.onnx English/tokens.txt Accurate/encoder.onnx Accurate/decoder.onnx Accurate/tokens.txt Notes/model.gguf; do
   want=$(wc -c < "models/phone/$f" | tr -d ' ')
   have=$("${A[@]}" shell "run-as $PK stat -c %s files/models/$f 2>/dev/null || echo 0" | tr -d '\r')
   [ "$want" = "$have" ] && continue

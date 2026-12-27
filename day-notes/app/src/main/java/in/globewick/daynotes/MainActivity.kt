@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
@@ -50,6 +51,7 @@ class Palette {
     val line = Color.parseColor("#1C3440")
     val accent = Color.parseColor("#4FD8F5")
     val live = Color.parseColor("#FFB454")
+    val green = Color.parseColor("#34C759")
     val red = Color.parseColor("#FF7A6B")
 }
 
@@ -98,6 +100,38 @@ class RecordButton(c: Context, private val p: Palette) : View(c) {
     }
 }
 
+/** The wireless mic's battery, drawn like a laptop's: green with a bolt on USB power, red when low. */
+class BatteryView(c: Context, private val p: Palette) : View(c) {
+    private var pct = -1; private var plugged = false
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG); private val box = RectF(); private val bolt = Path()
+    private val u = resources.displayMetrics.density
+    private val size = 14f * u * resources.configuration.fontScale.coerceAtMost(1.3f)
+    fun update(known: Boolean, percent: Int, usb: Boolean, charging: Boolean) {
+        val v = if (known) VISIBLE else GONE; if (visibility != v) visibility = v
+        if (!known) return
+        contentDescription = "Wireless mic battery $percent percent" + if (charging) ", charging" else if (usb) ", plugged in" else ""
+        if (percent != pct || usb != plugged) { pct = percent; plugged = usb; invalidate() }
+    }
+    override fun onMeasure(w: Int, hh: Int) { paint.textSize = size; setMeasuredDimension((paint.measureText("100%") + 48 * u).toInt(), (48 * u).toInt()) }
+    override fun onDraw(c: Canvas) {
+        val y = height / 2f; val r = width - 8 * u; val l = r - 28 * u; val top = y - 7 * u; val bot = y + 7 * u
+        val col = if (plugged) p.green else if (pct <= 20) p.red else p.text
+        paint.style = Paint.Style.FILL; paint.color = p.text; paint.textSize = size; paint.textAlign = Paint.Align.RIGHT
+        c.drawText("$pct%", l - 7 * u, y - (paint.ascent() + paint.descent()) / 2, paint)
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.3f * u; paint.color = p.sub
+        box.set(l, top, r, bot); c.drawRoundRect(box, 4 * u, 4 * u, paint)
+        paint.style = Paint.Style.FILL
+        box.set(r + 1.6f * u, y - 2.5f * u, r + 3.6f * u, y + 2.5f * u); c.drawRoundRect(box, u, u, paint)
+        paint.color = col; box.set(l + 2 * u, top + 2 * u, l + 2 * u + (24 * u * pct / 100f).coerceAtLeast(2 * u), bot - 2 * u); c.drawRoundRect(box, 2 * u, 2 * u, paint)
+        if (!plugged) return
+        val x = (l + r) / 2
+        bolt.rewind(); bolt.moveTo(x + 2 * u, y - 9 * u); bolt.lineTo(x - 5 * u, y + 1.5f * u); bolt.lineTo(x - 0.5f * u, y + 1.5f * u)
+        bolt.lineTo(x - 2 * u, y + 9 * u); bolt.lineTo(x + 5 * u, y - 1.5f * u); bolt.lineTo(x + 0.5f * u, y - 1.5f * u); bolt.close()
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 3 * u; paint.strokeJoin = Paint.Join.ROUND; paint.color = p.bg; c.drawPath(bolt, paint)
+        paint.style = Paint.Style.FILL; paint.color = p.text; c.drawPath(bolt, paint)
+    }
+}
+
 /** Round tick box. */
 class Tick(c: Context, private val p: Palette, private val done: Boolean) : View(c) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -116,11 +150,14 @@ class MainActivity : Activity() {
     private var tab = 0
     private var day = Store.dayKey(System.currentTimeMillis()); private var today = day
     private var shown = ""
-    private val open = mutableSetOf<Long>() // conversations showing their transcript
+    private val open = mutableSetOf<Long>() // conversations showing their summary
+    private val told = mutableSetOf<Long>() // and those showing their transcript
+    private var jump = 0L; private var jumpTo: View? = null // the conversation to bring back into view
     private lateinit var body: FrameLayout; private lateinit var title: TextView; private lateinit var nav: LinearLayout
+    private lateinit var micBattery: BatteryView
     // Record page
     private lateinit var recordPage: View; private lateinit var rec: RecordButton; private lateinit var timer: TextView
-    private lateinit var status: TextView; private lateinit var pause: TextView; private lateinit var last: TextView; private lateinit var battery: TextView; private lateinit var teach: TextView
+    private lateinit var status: TextView; private lateinit var pause: TextView; private lateinit var battery: TextView; private lateinit var teach: TextView
     private var progress: TextView? = null
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -149,13 +186,14 @@ class MainActivity : Activity() {
         title = text("", 24f).apply { typeface = Typeface.create("sans-serif-light", Typeface.NORMAL) }
         body = FrameLayout(this); nav = LinearLayout(this)
         val more = text("\u22EF", 24f, p.sub).apply { gravity = Gravity.CENTER; contentDescription = "More options"; background = ripple(Color.TRANSPARENT, 24); setOnClickListener { menu(this) } }
+        micBattery = BatteryView(this, p).apply { visibility = View.GONE; setOnClickListener { Toast.makeText(context, contentDescription, Toast.LENGTH_SHORT).show() } }
         recordPage = recordPage()
         setContentView(FrameLayout(this).apply {
             setBackgroundColor(p.bg); fitsSystemWindows = true; filterTouchesWhenObscured = true
             addView(column().apply {
                 addView(LinearLayout(context).apply {
                     gravity = Gravity.CENTER_VERTICAL; setPadding(dp(24), dp(20), dp(12), dp(8))
-                    addView(title, lp(0, WRAP, 1f)); addView(more, lp(dp(48), dp(48)))
+                    addView(title, lp(0, WRAP, 1f)); addView(micBattery, lp(WRAP, WRAP)); addView(more, lp(dp(48), dp(48)))
                 })
                 addView(body, lp(MATCH, 0, 1f)); addView(nav, lp(MATCH, dp(64)))
             })
@@ -164,31 +202,30 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(b: Bundle) { b.putInt("tab", tab); super.onSaveInstanceState(b) }
 
     private fun recordPage(): View {
-        rec = RecordButton(this, p).apply { contentDescription = "Start live recording"; setOnClickListener { if (State.active) stopDay() else start() } }
+        rec = RecordButton(this, p).apply { contentDescription = "Start live recording"; setOnClickListener { if (State.active && !State.waiting) stopDay() else start() } }
         timer = text("", 36f).apply { typeface = Typeface.create("sans-serif-light", Typeface.NORMAL); gravity = Gravity.CENTER; fontFeatureSettings = "tnum" }
         status = text("", 15f, p.accent).apply { gravity = Gravity.CENTER }
-        pause = link("Pause") { if (State.recording) RecorderService.send(this, RecorderService.PAUSE) else start() }
-        last = text("", 15f, p.sub).apply { gravity = Gravity.CENTER; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+        pause = link("Pause") { if (State.waiting) RecorderService.send(this, RecorderService.STOP) else if (State.recording) RecorderService.send(this, RecorderService.PAUSE) else start() }
         battery = link("Allow it to run all day", p.accent) { askBattery() }
         teach = link("Teach it my voice") { voice() }
         return column().apply {
             gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(32), 0, dp(32), dp(12))
             addView(Space(context), lp(1, 0, 1f)); addView(timer, lp(MATCH, WRAP)); addView(status, lp(MATCH, WRAP, top = 6))
             addView(rec, lp(dp(280), dp(280), top = 28, bottom = 12)); addView(pause, lp(WRAP, WRAP))
-            addView(Space(context), lp(1, 0, 1f)); addView(last, lp(MATCH, dp(44))); addView(teach, lp(WRAP, WRAP)); addView(battery, lp(WRAP, WRAP))
+            addView(Space(context), lp(1, 0, 1f)); addView(teach, lp(WRAP, WRAP)); addView(battery, lp(WRAP, WRAP))
         }
     }
 
     private val tick = object : Runnable { override fun run() { refresh(); screen(); h.postDelayed(this, if (dim) 1000 else if (tab == 0) 33 else 200) } }
     override fun onResume() {
         super.onResume(); shown = ""; touched = SystemClock.elapsedRealtime()
-        h.removeCallbacks(tick); h.post(tick)
+        h.removeCallbacks(tick); h.post(tick); RecorderService.auto(this)
     }
     // Optional: hold the screen on while there is work, dimmed when nobody is touching it
     private var dim = false; private var touched = 0L
     override fun onUserInteraction() { touched = SystemClock.elapsedRealtime(); if (dim) screen() }
     private fun screen() {
-        val on = Store.keepScreenOn && (State.recording || State.working.isNotEmpty())
+        val on = Store.keepScreenOn && ((State.recording && !State.waiting) || State.working.isNotEmpty())
         val f = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         if (on != heldOn) { heldOn = on; if (on) window.addFlags(f) else window.clearFlags(f) }
         val d = on && SystemClock.elapsedRealtime() - touched > 30_000
@@ -196,7 +233,7 @@ class MainActivity : Activity() {
     }
     private var heldOn = false
 
-    override fun onPause() { Voice.stop = true; Audio.stop(); h.removeCallbacks(tick); super.onPause() }
+    override fun onPause() { Voice.stop = true; Audio.stop(); h.removeCallbacks(tick); BoardMic.stopLooking(); super.onPause() }
 
     private fun start() {
         val need = mutableListOf(Manifest.permission.RECORD_AUDIO)
@@ -204,7 +241,10 @@ class MainActivity : Activity() {
             if (Build.VERSION.SDK_INT >= 33) need += Manifest.permission.POST_NOTIFICATIONS
             return requestPermissions(need.toTypedArray(), 1)
         }
-        Audio.stop(); RecorderService.send(this, RecorderService.START)
+        Audio.stop()
+        if (State.waiting) return Toast.makeText(this, "Recording starts by itself when the wireless mic is in range", Toast.LENGTH_LONG).show()
+        if (BoardMic.paired && !BoardMic.allowed) return requestPermissions(BoardMic.PERMS, 3)
+        RecorderService.send(this, RecorderService.START)
     }
     override fun onRequestPermissionsResult(c: Int, a: Array<out String>, r: IntArray) {
         if (c == 3) { if (BoardMic.allowed) wireless() else Toast.makeText(this, "Allow Nearby devices to use the wireless mic", Toast.LENGTH_LONG).show(); return }
@@ -237,8 +277,8 @@ class MainActivity : Activity() {
         }
     }
     private fun wireless() {
-        if (BoardMic.paired) { AlertDialog.Builder(this).setTitle("Wireless mic").setMessage("Paired. Day Notes uses it whenever you record and it is in range, and switches to the phone's mic when it is not.\n\nVoices sound different on each mic, so use Teach it my voice again after changing mics.")
-            .setPositiveButton("Close", null).setNegativeButton("Forget this mic") { _, _ -> if (!BoardMic.forget()) unpair() }.show(); return }
+        if (BoardMic.paired) { AlertDialog.Builder(this).setTitle("Wireless mic").setMessage("Paired. Day Notes records by itself whenever this mic is in range, also in the background. The round button saves the recording and starts a new one. Pause turns recording off until you tap record again.\n\nThe phone's own mic is never used while this one is paired. You get an alert when it is lost, and Wireless mic log in the menu lists every gap.\n\nVoices sound different on each mic, so use Teach it my voice again after changing mics.")
+            .setPositiveButton("Close", null).setNegativeButton("Forget this mic") { _, _ -> if (State.active && !RecorderService.phoneToo) RecorderService.send(this, RecorderService.STOP); if (!BoardMic.forget()) unpair() }.show(); return }
         if (!BoardMic.allowed) return requestPermissions(BoardMic.PERMS, 3)
         if (!BoardMic.bluetoothOn) return Toast.makeText(this, "Turn on Bluetooth first", Toast.LENGTH_LONG).show()
         val note = text("Looking for the wireless mic", 15f, p.sub).apply { setPadding(dp(24), dp(12), dp(24), 0) }
@@ -247,57 +287,63 @@ class MainActivity : Activity() {
             if (isDestroyed) return@pair
             d.dismiss()
             if (err == null && State.recording) { BoardMic.begin(); RecorderService.send(this, RecorderService.START) } // already recording: this only updates the service type
-            AlertDialog.Builder(this).setTitle(if (err == null) "Wireless mic paired" else "Not paired").setMessage(err ?: "Tap record to use it. A blue light on the mic shows when it is listening.").setPositiveButton("OK", null).show()
+            else if (err == null) { Store.auto = true; RecorderService.auto(this) }
+            AlertDialog.Builder(this).setTitle(if (err == null) "Wireless mic paired" else "Not paired").setMessage(err ?: "Day Notes now records by itself whenever it is in range. A blue light on the mic shows when it is listening.").setPositiveButton("OK", null).show()
         }
     }
     private fun unpair() = AlertDialog.Builder(this).setTitle("One more step").setMessage("Day Notes no longer uses this mic, but your phone is still paired with it. In Bluetooth settings, open Day Notes Mic and tap Forget or Unpair.")
         .setPositiveButton("Open Bluetooth settings") { _, _ -> try { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) } catch (_: android.content.ActivityNotFoundException) {} }.setNegativeButton("Later", null).show()
-    private fun stopDay() { RecorderService.send(this, RecorderService.STOP); today(); go(2) }
+    private fun stopDay() {
+        // With the wireless mic it never stops listening: this recording is saved and the next one begins. Pause turns it off.
+        if (!RecorderService.phoneToo && State.recording) { RecorderService.send(this, RecorderService.NEXT); Toast.makeText(this, "Saved. A new recording has started.", Toast.LENGTH_LONG).show(); return }
+        RecorderService.send(this, RecorderService.STOP); today(); go(2) }
     private fun today() { day = Store.dayKey(System.currentTimeMillis()) }
-    private fun go(t: Int) { tab = t; shown = "" ; refresh() }
+    private fun go(t: Int) { if (t != tab) Audio.stop(); tab = t; shown = "" ; refresh() }
 
     private fun refresh() {
         val now = Store.dayKey(System.currentTimeMillis())
         if (now != today) { if (day == today) day = now; today = now }
-        val key = "$tab|$day|$today|${State.version}|${State.recording}|${State.active}|${State.working.isNotEmpty()}|${State.recordNote}|$open"
-        if (key != shown) { shown = key; rebuild() }
+        val key = "$tab|$day|$today|${State.version}|${State.recording}|${State.waiting}|${State.active}|${State.working.isNotEmpty()}|${State.recordNote}|$open|$told|${Audio.playing}|${Audio.paused}|${if (tab == 3) Store.pending().size else 0}"
+        if (key != shown && !dragging) { shown = key; rebuild() }
+        if (!dragging) seek?.let { it.progress = Audio.pos.toInt(); seekAt?.text = clock(Audio.pos) }
         progress?.text = State.working
+        BoardMic.look(); micBattery.update(BoardMic.batteryKnown, BoardMic.percent, BoardMic.plugged, BoardMic.charging)
         if (tab != 0) return
-        val on = State.recording
+        val on = State.recording && !State.waiting
         rec.update(on, State.working.isNotEmpty(), State.level); status.setTextColor(if (on) p.live else p.accent)
         val ms = State.recordedMs + if (on) SystemClock.elapsedRealtime() - State.since else 0
         timer.text = if (State.active) "%d:%02d:%02d".format(ms / 3600000, ms / 60000 % 60, ms / 1000 % 60) else greeting()
         status.text = when {
+            State.waiting -> if (BoardMic.keeping) "Wireless mic is away and saving" else "Waiting for the wireless mic"
             on -> (if (State.speech) "Hearing speech" else "Listening") + if (State.source.isEmpty()) "" else "  \u00B7  ${State.source}"
             State.active -> State.recordNote.ifEmpty { "Paused" }
             State.working.isNotEmpty() -> State.working
-            else -> State.recordNote.ifEmpty { "Ready for live recording" }
+            else -> State.recordNote.ifEmpty { if (BoardMic.paired && !Store.auto) "Off. Tap to record whenever the mic is near" else "Ready for live recording" }
         }
-        pause.text = if (on) "Pause" else "Resume"; pause.visibility = if (State.active) View.VISIBLE else View.INVISIBLE
+        pause.text = if (State.waiting) "Turn off" else if (on) "Pause" else "Resume"; rec.contentDescription = if (on && BoardMic.paired) "Save and start a new recording" else if (on) "Stop recording" else if (State.waiting) "Waiting for the wireless mic" else "Start live recording"; pause.visibility = if (State.active) View.VISIBLE else View.INVISIBLE
     }
 
     private fun greeting() = when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) { in 5..11 -> "Good morning"; in 12..16 -> "Good afternoon"; else -> "Good evening" }
 
     private fun rebuild() {
-        progress = null
-        title.text = listOf(fmt("EEEE, d MMMM", System.currentTimeMillis()), "To do", "Summaries")[tab]
+        progress = null; seek = null; seekAt = null
+        title.text = listOf(fmt("EEE, d MMMM", System.currentTimeMillis()), "To do", "Summaries", "Recordings")[tab]
         nav.removeAllViews()
-        listOf("Record", "To do", "Summaries").forEachIndexed { i, t ->
+        listOf("Record", "To do", "Summaries", "Recordings").forEachIndexed { i, t ->
             nav.addView(text(t, 14f, if (i == tab) p.text else p.sub, i == tab).apply { gravity = Gravity.CENTER; isSelected = i == tab; background = ripple(Color.TRANSPARENT, 0); setOnClickListener { go(i) } }, lp(0, MATCH, 1f))
         }
         val old = (body.getChildAt(0) as? ScrollView)?.takeIf { it.tag == tab }?.scrollY ?: 0
         body.removeAllViews()
         if (tab == 0) {
             body.addView(recordPage)
-            last.text = if (State.active) Store.read(today).lastOrNull()?.text ?: "" else ""
             teach.visibility = if (Voice.known || State.active || !Voice.available) View.GONE else View.VISIBLE
             battery.visibility = if (getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) View.GONE else View.VISIBLE
             return
         }
         val list = column().apply { setPadding(dp(20), dp(4), dp(20), dp(24)) }
-        if (tab == 1) todoPage(list) else summaryPage(list)
+        when (tab) { 1 -> todoPage(list); 2 -> summaryPage(list); else -> recordingsPage(list) }
         val sv = ScrollView(this).apply { tag = tab; isFillViewport = true; addView(list) }
-        body.addView(sv); sv.post { sv.scrollTo(0, old) }
+        val to = jumpTo; jumpTo = null; body.addView(sv); sv.post { sv.scrollTo(0, to?.top ?: old) }
     }
 
     private fun empty(list: LinearLayout, t: String) = list.addView(text(t, 16f, p.sub).apply { gravity = Gravity.CENTER; setLineSpacing(0f, 1.25f); setPadding(dp(24), 0, dp(24), dp(60)) }, lp(MATCH, 0, 1f))
@@ -338,6 +384,59 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun length(ms: Long) = (ms / 1000).let { if (it < 60) "$it sec" else if (it < 3600) "${it / 60} min ${it % 60} sec" else "${it / 3600} h ${it / 60 % 60} min" }
+    private var seek: SeekBar? = null; private var seekAt: TextView? = null; private var dragging = false
+    private fun clock(ms: Long) = (ms / 1000).let { if (it < 3600) "%d:%02d".format(it / 60, it % 60) else "%d:%02d:%02d".format(it / 3600, it / 60 % 60, it % 60) }
+    private fun recordingsPage(list: LinearLayout) {
+        val all = Audio.recordings()
+        if (State.recording && !State.waiting) list.addView(text("\u25CF  Recording now", 15f, p.live, true), lp(MATCH, WRAP, bottom = 10))
+        if (all.isEmpty()) return empty(list, if (Audio.hours == 0) "Audio is not kept. Turn on Keep audio in the menu to see recordings here." else "No recordings yet.\nThey show up here as soon as someone speaks while Day Notes is recording.")
+        list.addView(text((if (all.size == 1) "1 recording" else "${all.size} recordings") + "  \u00B7  " + if (Audio.hours == Audio.ALWAYS) "kept until you delete them" else "kept for ${kept(Audio.hours).lowercase()}", 14f, p.sub), lp(MATCH, WRAP, bottom = 10))
+        var d = ""
+        for (x in all) {
+            val k = Store.dayKey(x.start)
+            if (k != d) { d = k; list.addView(text(dayName(k), 14f, p.sub, true), lp(MATCH, WRAP, top = 10, bottom = 8)) }
+            val mine = Audio.playing == x.start; val on = mine && !Audio.paused
+            val row = LinearLayout(this).apply {
+                setPadding(dp(8), dp(10), dp(18), dp(10)); gravity = Gravity.CENTER_VERTICAL; background = ripple(Color.TRANSPARENT, 12)
+                contentDescription = (if (on) "Pause" else "Play") + " recording from ${fmt("h:mm a", x.start)}"
+                addView(text(if (on) "\u275A\u275A" else "\u25B6", if (on) 15f else 20f, if (on) p.live else p.accent).apply { gravity = Gravity.CENTER }, lp(dp(48), dp(48)))
+                addView(column().apply {
+                    addView(text("${fmt("h:mm a", x.start)} \u2013 ${fmt("h:mm a", x.end)}", 16f, bold = true))
+                    addView(text("${length(x.speechMs)} of speech" + if (x.waiting > 0) "  \u00B7  writing text" else "", 13f, p.sub), lp(MATCH, WRAP, top = 2))
+                    Store.read(k).firstOrNull { it.time >= x.start - 1000 && it.time <= x.end }?.let { addView(text(it.text, 13f, p.sub).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, lp(MATCH, WRAP, top = 2)) }
+                }, lp(0, WRAP, 1f))
+                setOnClickListener {
+                    if (on) Audio.pause() else if (State.recording && !State.waiting && !BoardMic.live) Toast.makeText(context, "Pause recording first, or the phone will record its own speaker", Toast.LENGTH_LONG).show()
+                    else if (mine) Audio.resume() else Audio.playAll(x)
+                    refresh()
+                }
+            }
+            list.addView(column().apply {
+                background = outlined(12); addView(row, lp(MATCH, WRAP))
+                if (mine) addView(LinearLayout(context).apply {
+                    gravity = Gravity.CENTER_VERTICAL; setPadding(dp(18), 0, dp(18), dp(10))
+                    val t = text(clock(Audio.pos), 13f, p.sub).apply { fontFeatureSettings = "tnum" }; seekAt = t
+                    addView(t)
+                    addView(SeekBar(context).apply {
+                        max = x.speechMs.toInt(); progress = Audio.pos.toInt(); contentDescription = "Position in the recording"
+                        progressTintList = ColorStateList.valueOf(p.accent); thumbTintList = progressTintList; seek = this
+                        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                            override fun onProgressChanged(b: SeekBar, v: Int, user: Boolean) { if (user) { t.text = clock(v.toLong()); if (!dragging) Audio.seek(v.toLong()) } }
+                            override fun onStartTrackingTouch(b: SeekBar) { dragging = true }
+                            override fun onStopTrackingTouch(b: SeekBar) { dragging = false; Audio.seek(b.progress.toLong()) }
+                        })
+                    }, lp(0, dp(44), 1f))
+                    addView(text(clock(x.speechMs), 13f, p.sub).apply { fontFeatureSettings = "tnum" })
+                }, lp(MATCH, WRAP))
+                if (mine) addView(link("Save a copy") { saveCopy(x) }, lp(WRAP, WRAP, bottom = 6))
+            }, lp(MATCH, WRAP, bottom = 8))
+        }
+    }
+
+    private fun saveCopy(x: Audio.Recording) = AlertDialog.Builder(this).setTitle("Save a copy?").setMessage("It goes to Downloads as a normal audio file that other apps can open. Unlike the recording in here, the copy is not encrypted.")
+        .setPositiveButton("Save cleaned") { _, _ -> save(x, true) }.setNeutralButton("Save original") { _, _ -> save(x, false) }.setNegativeButton("Cancel", null).show()
+    private fun save(x: Audio.Recording, clean: Boolean) { kotlin.concurrent.thread { val n = Audio.save(applicationContext, x, clean); runOnUiThread { Toast.makeText(this, if (n == null) "It could not be saved" else "Saved in Downloads: $n", Toast.LENGTH_LONG).show() } } }
     private fun summaryPage(list: LinearLayout) {
         list.addView(LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -349,14 +448,25 @@ class MainActivity : Activity() {
         val waiting = if (State.working.isEmpty() && !State.active) Summarizer.pending() else 0
         if (State.recordNote.isNotEmpty() && !State.active) list.addView(text(State.recordNote, 14f, p.red), lp(MATCH, WRAP, bottom = 8))
         if (waiting > 0) list.addView(link(if (waiting == 1) "Summarise 1 conversation" else "Summarise $waiting conversations") { RecorderService.send(this, RecorderService.NOTES) }.apply { background = ripple(p.card, 24) }, lp(MATCH, WRAP, bottom = 14))
-        if (talks.isEmpty()) { if (State.working.isEmpty() && waiting == 0) empty(list, if (State.active) "Tap Stop at the end of the day to get your summaries." else "No conversations on this day."); return }
+        if (talks.isEmpty()) { if (State.working.isEmpty() && waiting == 0) empty(list, if (State.active && Store.auto && BoardMic.paired) "Each conversation shows up here a while after it ends." else if (State.active) "Tap Stop at the end of the day to get your summaries." else "No conversations on this day."); return }
         val lines = Store.read(day); val shelf = Audio.shelf()
         for (k in Notes.conversations(talks)) list.addView(column().apply {
             background = outlined(14); setPadding(dp(20), dp(18), dp(20), dp(18))
             val from = k.first().start; val to = k.last().end; val who = Names.join(k.map { it.client }); val title = k.maxByOrNull { it.end - it.start }!!.title
-            addView(text("${fmt("h:mm", from)} \u2013 ${fmt("h:mm a", to)}", 13f, p.sub))
-            addView(text(who.ifEmpty { title }, 20f, bold = true).apply { setOnClickListener { names(k, who) } }, lp(MATCH, WRAP, top = 4))
-            if (who.isNotEmpty()) addView(text(title, 15f, p.sub), lp(MATCH, WRAP, top = 2))
+            val shown = from in open
+            if (jump == from) { jump = 0; jumpTo = this }
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(48)
+                contentDescription = if (shown) "Close summary from ${fmt("h:mm a", from)}" else "Open summary from ${fmt("h:mm a", from)}"
+                addView(column().apply {
+                    addView(text("${fmt("h:mm", from)} \u2013 ${fmt("h:mm a", to)}", 13f, p.sub))
+                    addView(text(who.ifEmpty { title }, 20f, bold = true), lp(MATCH, WRAP, top = 4))
+                    if (who.isNotEmpty()) addView(text(title, 15f, p.sub), lp(MATCH, WRAP, top = 2))
+                }, lp(0, WRAP, 1f))
+                addView(text(if (shown) "\u25B2" else "\u25BC", 16f, p.accent).apply { gravity = Gravity.CENTER }, lp(dp(44), dp(44)))
+                setOnClickListener { if (open.remove(from)) { if (told.remove(from)) Audio.stop() } else open += from; refresh() }
+            }, lp(MATCH, WRAP))
+            if (!shown) return@apply
             val labelled = k.any { it.me.isNotEmpty() }
             for ((head, pts, color) in listOf(Triple("You said", k.flatMap { it.me }, p.accent), Triple(if (labelled) "Others said" else "What was said", k.flatMap { it.others }, p.live))) {
                 if (pts.isEmpty()) continue
@@ -365,9 +475,14 @@ class MainActivity : Activity() {
             }
             val n = k.flatMap { it.todos }.count { !it.done }
             if (n > 0) addView(text(if (n == 1) "1 to-do" else "$n to-dos", 14f, p.accent, true).apply { minHeight = dp(40); gravity = Gravity.CENTER_VERTICAL; setOnClickListener { go(1) } }, lp(WRAP, WRAP, top = 6))
-            if (from in open) for (l in lines.filter { it.time in from..to }) addView(text("", 14f, if (l.who == "m") p.accent else p.sub).apply { text = playable("${fmt("h:mm", l.time)}  ${if (l.name.isEmpty()) "" else l.name + ": "}${l.text}", l, shelf); selectable() }, lp(MATCH, WRAP, top = 8))
-            else addView(text("Tap to see the transcript", 13f, p.sub), lp(MATCH, WRAP, top = 6))
-            setOnClickListener { if (!open.remove(from)) open += from; refresh() }
+            val full = from in told
+            fun hide(t: String, up: Boolean) = addView(link(t) { if (told.remove(from)) { Audio.stop(); if (up) jump = from } else told += from; refresh() }.apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, 0) }, lp(MATCH, dp(48), top = 6))
+            hide(if (full) "Hide transcript  \u25B2" else "Show transcript  \u25BC", false)
+            if (full) {
+                for (l in lines.filter { it.time in from..to }) addView(text("", 14f, if (l.who == "m") p.accent else p.sub).apply { text = playable("${fmt("h:mm", l.time)}  ${if (l.name.isEmpty()) "" else l.name + ": "}${l.text}", l, shelf); selectable() }, lp(MATCH, WRAP, top = 8))
+                hide("Hide transcript  \u25B2", true)
+            }
+            addView(link(if (who.isEmpty()) "Add names" else "Change names", p.sub) { names(k, who) }.apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, 0) }, lp(MATCH, dp(48)))
         }, lp(MATCH, WRAP, bottom = 12))
     }
 
@@ -386,7 +501,7 @@ class MainActivity : Activity() {
 
     private fun menu(v: View) = PopupMenu(this, v).apply {
         val items = listOfNotNull(if (BoardMic.supported) (if (BoardMic.paired) "Wireless mic: paired" else "Connect wireless mic") to { wireless() } else null, "Full transcript" to { transcript() }, "Search" to { search() }, (if (Voice.known) "My voice" else "Teach it my voice") to { voice() }, "Share ${dayName(day).lowercase()}" to { share() },
-            "Speech model: ${Store.model ?: "none"}" to { pickModel() }, "Keep audio: ${kept(Audio.hours).lowercase()}" to { keepAudio() }, "Keep screen on: ${if (Store.keepScreenOn) "on" else "off"}" to { keepScreen() }, "Delete ${dayName(day).lowercase()}" to { delete() })
+            "Reduce noise in playback: ${if (Store.cleanSound) "on" else "off"}" to { Store.cleanSound = !Store.cleanSound; if (Audio.playing != 0L && !Audio.paused) Audio.resume() }, "Wireless mic log" to { micLog() }, "Speech model: ${Store.model ?: "none"}" to { pickModel() }, "Keep audio: ${kept(Audio.hours).lowercase()}" to { keepAudio() }, "Keep screen on: ${if (Store.keepScreenOn) "on" else "off"}" to { keepScreen() }, "Delete ${dayName(day).lowercase()}" to { delete() })
         items.forEachIndexed { i, x -> menu.add(0, i, i, x.first) }
         setOnMenuItemClickListener { items[it.itemId].second(); true }
     }.show()
@@ -400,7 +515,7 @@ class MainActivity : Activity() {
     }
     private fun play(l: Line) {
         // The mic would hear it and write it down again
-        if (State.recording) Toast.makeText(this, "Pause recording first, or it would be recorded again", Toast.LENGTH_LONG).show()
+        if (State.recording && !State.waiting) Toast.makeText(this, "Pause recording first, or it would be recorded again", Toast.LENGTH_LONG).show()
         else if (!Audio.play(l)) Toast.makeText(this, "The audio of this line is no longer there", Toast.LENGTH_SHORT).show()
     }
     private fun TextView.selectable() {
@@ -424,10 +539,17 @@ class MainActivity : Activity() {
         val shelf = Audio.shelf()
         return android.text.SpannableStringBuilder().apply { lines.forEachIndexed { i, l -> if (i > 0) append("\n\n"); append(playable("${fmt(f, l.time)}  ${l.name}\n${l.text}", l, shelf)) } }
     }
-    private fun kept(h: Int) = if (h == 0) "Delete at once" else "$h hours"
+    private fun micLog() {
+        val from = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ENGLISH).parse(day)!!.time; val d = MicLog.day(from, from + 86_400_000)
+        val b = StringBuilder("Sound arrived for ${length(d.onMs)}\n")
+        b.append(if (d.gaps.isEmpty()) "No gaps" else "${d.gaps.size} ${if (d.gaps.size == 1) "gap" else "gaps"}, ${length(d.gaps.sumOf { it.second - it.first })} in total").append("\n")
+        d.gaps.reversed().forEach { (a, z, why) -> b.append("\n${fmt("h:mm:ss a", a)}").append(if (a == z) "" else " \u2013 ${fmt("h:mm:ss a", z)}  (${length(z - a)})").append("\n$why\n") }
+        textDialog("Wireless mic, ${dayName(day)}", if (d.onMs == 0L && d.gaps.isEmpty()) "Nothing from the wireless mic on this day." else b.toString())
+    }
+    private fun kept(h: Int) = if (h == Audio.ALWAYS) "Until I delete it" else if (h == 0) "Delete at once" else "$h hours"
     private fun keepAudio() {
         AlertDialog.Builder(this).setTitle("Keep audio to check lines by ear?").setSingleChoiceItems(Audio.CHOICES.map { kept(it) }.toTypedArray(), Audio.CHOICES.indexOf(Audio.hours)) { d, i -> Audio.choose(Audio.CHOICES[i]); d.dismiss()
-            Toast.makeText(this, if (i == 0) "Audio is deleted once it is text. What was kept is gone too." else "Audio stays on this phone, encrypted, for ${kept(Audio.CHOICES[i])}", Toast.LENGTH_LONG).show() }.setNegativeButton("Cancel", null).show()
+            Toast.makeText(this, if (i == 0) "Audio is deleted once it is text. What was kept is gone too." else "Audio stays on this phone, encrypted, " + if (Audio.CHOICES[i] == Audio.ALWAYS) "until you delete it" else "for ${kept(Audio.CHOICES[i])}", Toast.LENGTH_LONG).show() }.setNegativeButton("Cancel", null).show()
     }
 
     private fun textDialog(t: String, body: CharSequence) {
@@ -445,7 +567,7 @@ class MainActivity : Activity() {
     }
     private fun pickModel() {
         val n = Store.modelNames().toTypedArray()
-        val about = n.map { when (it) { "Fast" -> "Fast: live, Hindi script"; "Accurate" -> "Accurate: slow, Hinglish in English letters"; else -> it } }.toTypedArray()
+        val about = n.map { when (it) { "Fast" -> if (Store.hasEnglish) "Fast: live, writes Hindi, Hinglish and English" else "Fast: live, Hindi script"; "Accurate" -> "Accurate: slow, Hinglish in English letters"; else -> it } }.toTypedArray()
         AlertDialog.Builder(this).setTitle("Speech model").setItems(about) { _, i -> Store.prefs.edit().putString("model", n[i]).apply() }.show()
     }
     private fun keepScreen() {

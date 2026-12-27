@@ -6,20 +6,23 @@ Made for Hindi, English and Hinglish.
 
 ## What it does
 
-- **Live transcription.** Tap record once and talk. Speech becomes text as you speak, screen on or off.
+- **Live transcription.** Tap record once and talk. Speech becomes text in the background, screen on or off.
+- **Hindi, Hinglish or English.** The app works out which one was spoken, sentence by sentence. Hindi is written in Hindi letters, Hinglish and English in English letters.
+- **Always listening.** With the wireless mic paired, recording starts when the mic is in range and starts again after a break or a restart. The round button saves the recording and starts a new one. **Pause** switches it off.
+- **Recordings.** Every recording is listed, with a bar to move through it. You can reduce noise in playback and save a copy as a WAV file.
 - **Me and Others.** Teach it your voice in about 20 seconds and every line is marked Me or Others.
 - **Summaries.** One card per conversation: the names heard, what you said, what others said.
 - **To-dos.** "Kal bhej dunga" goes on your list. "Aap bhej dijiye" goes under Waiting on others.
 - **Fast.** Conversations are written up while you talk. In a test with a made-up meeting on a OnePlus Nord CE 2, the summary was ready 51 seconds after Stop.
 - **Private.** Transcripts and summaries are encrypted on the phone, and screenshots are blocked.
-- **Check by ear.** Tap Play on a line or a to-do to hear what was really said. The audio stays on the phone, encrypted, and is deleted after 48 hours. You can choose 24 or 72 hours, or have it deleted as soon as it is text (**⋯ → Keep audio**).
+- **Check by ear.** Tap Play on a line or a to-do to hear what was really said. The audio stays on the phone, encrypted, until you delete it. You can have it deleted after a set time instead (**⋯ → Keep audio**). If the phone has less than 2 GB free, the oldest audio is deleted.
 - **Any mic.** The phone's own, a 3.5 mm clip-on, USB, or the optional wireless mic below.
 
 > Ask people before you record them. In many places the law requires it.
 
 ## What you need
 
-- A 64-bit Android phone, Android 10 or newer, with 8 GB of memory and about 6 GB free. Only tested on a OnePlus Nord CE 2 with Android 13.
+- A 64-bit Android phone, Android 10 or newer, with 8 GB of memory and about 7 GB free. Only tested on a OnePlus Nord CE 2 with Android 13.
 - To build: a Mac or Linux computer with JDK 17, the Android SDK (platform 35) and `adb`.
 
 ## Install
@@ -30,7 +33,7 @@ Turn on USB debugging on the phone and connect it, then:
 git clone https://github.com/shyamukumawat/ai-pendant.git
 cd ai-pendant/day-notes
 export ANDROID_HOME=/path/to/android/sdk
-./get-files.sh                       # engines and AI models, about 4.7 GB
+./get-files.sh                       # engines and AI models, about 5.4 GB
 ./gradlew assembleDebug assembleRelease
 MODELS=1 ./install.sh                # first time: installs the app and copies the models
 ```
@@ -57,7 +60,7 @@ arduino-cli core install Seeeduino:nrf52 --additional-urls https://files.seeedst
 ./firmware/flash.sh                  # loads the board and prints its pairing PIN
 ```
 
-Then in the app: **⋯ → Connect wireless mic**. The board only sends sound to a phone paired with the PIN. Its mic is off unless that phone is recording, and a blue light shows when it is on. If it goes out of range, the app switches to a mic on the phone. Needs Android 12 or newer.
+Then in the app: **⋯ → Connect wireless mic**. The board only sends sound to a phone paired with the PIN. Its mic is off unless that phone is recording, and a blue light shows when it is on. While a wireless mic is paired, the app never uses the phone's own mic. Out of range, the board keeps up to about 15 minutes of speech and sends it when the phone is back; this is not tested on a real walk yet. **⋯ → Wireless mic log** shows when it was connected. Needs Android 12 or newer.
 
 ## Good to know
 
@@ -75,6 +78,8 @@ Then in the app: **⋯ → Connect wireless mic**. The board only sends sound to
 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | running the speech and voice models | Apache 2.0 |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | running the summary model | MIT |
 | [IndicConformer](https://huggingface.co/meetsync/indic-conformer-onnx-sherpa) by AI4Bharat | fast speech to text | MIT |
+| [Parakeet TDT 0.6B v3](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8) by NVIDIA | English speech to text | CC BY 4.0 |
+| [Opus](https://opus-codec.org) | speech kept on the wireless mic | BSD |
 | [Whisper Hindi2Hinglish Apex](https://huggingface.co/daxpatel235/sherpa-onnx-whisper-hindi2hinglish-apex-int8) by Oriserve | accurate speech to text | Apache 2.0 |
 | [Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf) by Google | summaries and to-dos | see model page |
 | [Silero VAD](https://github.com/snakers4/silero-vad), [3D-Speaker CAM++](https://github.com/modelscope/3D-Speaker) | finding speech, telling voices apart | see project pages |

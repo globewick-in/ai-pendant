@@ -1,9 +1,15 @@
 // Day Notes Mic: Seeed XIAO nRF52840 Sense as a wireless microphone for the Day Notes app.
 // The mic is off until a phone that paired with the PIN (pin.h) asks for sound. Blue light = streaming.
-// Packet: number (u16), ADPCM start value (i16), ADPCM step index (u8), 320 samples as 160 bytes. 16 kHz, 50 packets a second.
+// Battery: percent (u8), flags (u8: 1 = USB power, 2 = charging). In the Bluetooth advert when idle, and as a 2-byte packet between sound packets.
+// When the phone goes out of range while recording, the sound is kept here (saved.h) and sent when it is back:
+// first 14 bytes: 1, stretch id (u32), pages (u16), next page (u16), age of its first sample in ms (u32), 0; then its pages, 244 bytes:
+// low byte of the id, page (u16), 0, two 120-byte Opus frames of 60 ms.
+// Blue light: steady = streaming, short blinks = saving. Advert flags 4 = saving, 8 = saved sound waiting.
+// Live packet: number (u16), ADPCM start value (i16), ADPCM step index (u8), 320 samples as 160 bytes. 16 kHz, 50 packets a second.
 #include <bluefruit.h>
 #include <PDM.h>
 #include "pin.h"
+#include "saved.h"
 #ifndef USB_TEST
 #define USB_TEST 0   // 1 = also send raw sound over USB when a computer sends 's'. Test builds only.
 #endif
@@ -24,6 +30,9 @@ static uint32_t tail = 0;
 static uint16_t seq = 0;
 static bool on = false;
 static uint32_t since = 0;              // when the current phone connected
+static bool streaming = false;          // a phone was taking sound and has not said goodbye
+static bool saving = false;
+static volatile bool gone = false, lost = false; // the link ended; lost = it faded instead of being closed
 
 static float hpX = 0, hpY = 0;
 void onSound() {
@@ -49,6 +58,50 @@ static uint8_t encode(int s) {
   return c;
 }
 
+// Battery
+#define PIN_CHG 23                      // P0.17, low while the charger is working
+static uint8_t batt[2] = {0, 0};
+static float mv = 0;
+static bool advertised = false;
+static uint8_t percent(float v) {       // typical LiPo curve at a light load
+  static const uint16_t V[] = {3300, 3500, 3600, 3680, 3730, 3770, 3820, 3870, 3930, 4000, 4080, 4160};
+  static const uint8_t  P[] = {   0,    3,    7,   13,   22,   33,   45,   55,   65,   76,   88,  100};
+  if (v <= V[0]) return 0;
+  for (int i = 1; i < 12; i++) if (v < V[i]) return P[i - 1] + (P[i] - P[i - 1]) * (v - V[i - 1]) / (V[i] - V[i - 1]);
+  return 100;
+}
+static void advertise() {
+  uint8_t m[4] = {0xFF, 0xFF, batt[0], batt[1]};   // 0xFFFF = no company
+  Bluefruit.Advertising.stop(); Bluefruit.Advertising.clearData();
+  Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
+  Bluefruit.Advertising.addService(svc);
+  Bluefruit.Advertising.addManufacturerData(m, sizeof m);
+  Bluefruit.Advertising.start(0);
+}
+// True when there is something new to tell
+static bool battery() {
+  static uint32_t last = 0; static bool first = true; static uint8_t was = 0;
+  uint32_t r = 0; sd_power_usbregstatus_get(&r);
+  bool usb = r & POWER_USBREGSTATUS_VBUSDETECT_Msk, chg = usb && digitalRead(PIN_CHG) == LOW;
+  uint8_t f = usb | chg << 1 | saving << 2 | (saved::used && !saving) << 3;
+  if (!first && f == was && millis() - last < 5000) return false;
+  last = millis();
+  float v = analogRead(PIN_VBAT) * 3000.0f / 4096 * 1510 / 510;
+  mv = first || (f ^ was) & 3 ? v : mv + (v - mv) * 0.2f;
+  was = f;
+  uint8_t p = percent(chg ? mv - 20 : mv);          // charging lifts the voltage a little (measured)
+  if (chg && p > 99) p = 99;
+  if (usb && !chg && mv > 4100) p = 100;
+  // Small wobbles do not count, nor does plugging in or out: the number only falls on battery and only rises while charging
+  if (!first && (chg ? p < batt[0] : !usb && p > batt[0]) && abs(p - batt[0]) < 8) p = batt[0];
+  bool news = first || p != batt[0] || f != batt[1];
+  batt[0] = p; batt[1] = f; first = false;
+#if !USB_TEST
+  if (Serial.dtr() && Serial.availableForWrite() > 60) Serial.printf("battery %d mV %d%% usb=%d charging=%d saved=%d s\n", (int)v, p, usb, chg, saved::used * 120 / 1000);
+#endif
+  return news;
+}
+
 // Only a link that was paired with the PIN counts
 static bool trusted(uint16_t h) {
   BLEConnection* c = Bluefruit.Connection(h);
@@ -61,17 +114,27 @@ void connected(uint16_t h) {
   c->requestPHY(BLE_GAP_PHY_2MBPS); c->requestDataLengthUpdate();
 }
 
+void disconnected(uint16_t, uint8_t why) {
+  lost = why == BLE_HCI_CONNECTION_TIMEOUT || why == BLE_HCI_STATUS_CODE_LMP_RESPONSE_TIMEOUT || why == BLE_HCI_CONN_TERMINATED_DUE_TO_MIC_FAILURE;
+  gone = true;
+}
+
 static void mic(bool want) {
   if (want == on) return;
   on = want;
   if (want) { head = tail = 0; hpX = hpY = 0; pred = idx = 0; PDM.begin(1, 16000); PDM.setGain(MIC_GAIN); }
   else PDM.end();
-  digitalWrite(LED_BLUE, want ? LOW : HIGH);
 }
+
+static void work(void*);
 
 void setup() {
   Serial.begin(115200);
   const int leds[] = {LED_RED, LED_GREEN, LED_BLUE}; for (int l : leds) { pinMode(l, OUTPUT); digitalWrite(l, HIGH); }
+  digitalWrite(VBAT_ENABLE, LOW);       // stays low: high while charging can damage the measuring pin
+  pinMode(PIN_CHG, INPUT_PULLUP);
+  analogReference(AR_INTERNAL_3_0); analogReadResolution(12); analogSampleTime(40); analogOversampling(16);
+  delay(5); battery();
   PDM.onReceive(onSound); PDM.setBufferSize(512);
   Bluefruit.configPrphConn(247, 12, 8, BLE_GATTC_WRITE_CMD_TX_QUEUE_SIZE_DEFAULT);
   Bluefruit.begin(1, 0);
@@ -79,45 +142,119 @@ void setup() {
   Bluefruit.setTxPower(8);
   Bluefruit.setName("Day Notes Mic");
   Bluefruit.Security.setPIN(MIC_PIN);
-  Bluefruit.Periph.setConnectCallback(connected);
-  dis.setModel("XIAO nRF52840 Sense"); dis.setFirmwareRev("1.0"); dis.begin();
+  Bluefruit.Periph.setConnectCallback(connected); Bluefruit.Periph.setDisconnectCallback(disconnected);
+  dis.setModel("XIAO nRF52840 Sense"); dis.setFirmwareRev("1.2"); dis.begin();
   svc.begin();
   audio.setProperties(CHR_PROPS_NOTIFY);
   audio.setPermission(SECMODE_ENC_WITH_MITM, SECMODE_NO_ACCESS);
-  audio.setMaxLen(165);
+  audio.setMaxLen(244);
   audio.begin();
-  Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
-  Bluefruit.Advertising.addService(svc);
   Bluefruit.ScanResponse.addName();
   Bluefruit.Advertising.restartOnDisconnect(true);
   Bluefruit.Advertising.setInterval(160, 800); // 100 ms, then 500 ms
   Bluefruit.Advertising.setFastTimeout(60);
-  Bluefruit.Advertising.start(0);
+  advertise();
+  xTaskCreate(work, "work", 8192, NULL, TASK_PRIO_LOW, NULL); // 32 KB
 }
 
-void loop() {
+static bool told = false;               // this phone knows which stretch is coming
+
+// Sends the next saved page. True when there was something to do.
+static bool handOver(uint16_t h) {
+  static uint32_t doneAt = 0; static int cur = -1;
+  if (!saved::used || saved::open || Bluefruit.Connection(h)->getMtu() < 247) return false;
+  int i = saved::at();
+  if (i < 0) {                          // all sent; if the link holds, it arrived
+    if (!doneAt) doneAt = millis();
+    if (millis() - doneAt > 3000) { saved::forget(); doneAt = 0; cur = -1; }
+    return false;
+  }
+  doneAt = 0;
+  const saved::Stretch& s = saved::list[i]; uint16_t page = saved::out - s.first;
+  if (!told || cur != i) {
+    uint32_t age = millis() - s.start; uint8_t m[14] = {1}; memcpy(m + 1, &s.id, 4); memcpy(m + 5, &s.count, 2); memcpy(m + 7, &page, 2); memcpy(m + 9, &age, 4);
+    if (audio.notify(h, m, sizeof m)) { told = true; cur = i; }
+    return true;
+  }
+  uint8_t p[244] = {(uint8_t)s.id, (uint8_t)page, (uint8_t)(page >> 8), 0};
+  if (!saved::get(saved::out, p + 4)) { saved::out++; return true; }
+  if (audio.notify(h, p, sizeof p)) saved::out++;
+  return true;
+}
+
+static void savePage() {
+  static int16_t b[saved::SAMPLES];
+  for (int i = 0; i < saved::SAMPLES; i++) b[i] = ring[(tail + i) % RING];
+  if (saved::put(b)) tail += saved::SAMPLES; else { saved::stop(); saving = false; }
+}
+
+static void step() {
   uint16_t h = Bluefruit.connHandle();
   bool link = h != BLE_CONN_HANDLE_INVALID && Bluefruit.connected();
   bool phone = link && trusted(h) && audio.notifyEnabled(h) && Bluefruit.Connection(h)->getMtu() >= 168;
   // Strangers may not sit on the only connection
   if (link && !trusted(h) && millis() - since > 60000) { Bluefruit.disconnect(h); since = millis(); }
+  if (gone) {
+    gone = false; told = false; saved::back(10);
+    if (streaming && lost && on) saving = true;
+    streaming = false;
+  } else if (streaming && link && !phone) streaming = false; // the phone stopped listening
+  if (phone) streaming = true;
   bool usb = false;
 #if USB_TEST
-  static bool ask = false; static uint32_t rate = 0;
-  while (Serial.available()) { int c = Serial.read(); if (c == 's') ask = true; if (c == 'x') ask = false; }
+  static bool ask = false, pretend = false;
+  while (Serial.available()) {
+    int c = Serial.read(); if (c == 's') ask = true; if (c == 'x') ask = false;
+    if (c == 'b') { pretend = saving = true; saved::slowest = 0; }   // as if a phone had just gone
+    if (c == 'e') { pretend = saving = false; saved::stop(); }
+    if (c == 'f') saved::forget();
+    if (c == 'F') {                     // fills the whole memory with a made-up sound, no mic
+      static int16_t b[saved::SAMPLES]; float ph = 0; uint32_t t = millis(), x = 1; saved::forget(); saved::slowest = 0; saved::start(millis());
+      while (true) {
+        for (int i = 0; i < saved::SAMPLES; i++) { x = x * 1664525 + 1013904223; float f = 120 + 60 * sinf((saved::used * 1920.0f + i) / 9000); ph += f / 16000; if (ph > 1) ph -= 1; b[i] = (ph < 0.2f ? 6000 : -1500) + (int)(x >> 21) - 1024; }
+        if (!saved::put(b)) break;
+        if (saved::used % 1024 == 0) Serial.printf("filled %d pages, %lu ms a page, slowest %lu\n", saved::used, (millis() - t) / saved::used, saved::slowest);
+        delay(1);
+      }
+      saved::stop(); Serial.printf("full: %d pages = %d s, why=%d stack=%lu\n", saved::used, saved::used * 120 / 1000, saved::why, (unsigned long)uxTaskGetStackHighWaterMark(NULL) * 4);
+    }
+    if (c == 'w' && !saved::used) { int bad = 0; saved::tries = saved::wakes = 0; for (int i = 0; i < 200; i++) { saved::wake(); if (!saved::awake) bad++; delay(i % 7); saved::rest(); delay(i % 11); } Serial.printf("wake: 200 rounds, %d failed, %lu tries\n", bad, saved::tries); }
+    if (c == '?') Serial.printf("phone=%d ready=%d saving=%d pages=%d stretches=%d slowest=%lu ms behind=%lu ms stack=%lu heap=%d why=%d\n", phone, saved::ready, saving, saved::used, saved::n, saved::slowest, on ? (head - tail) / 16 : 0, (unsigned long)uxTaskGetStackHighWaterMark(NULL) * 4, dbgHeapFree(), saved::why);
+    if (c == 'd') { uint8_t b[240]; for (uint16_t i = 0; i < saved::used; i++) if (saved::get(i, b)) { int o = 0; while (o < 240) o += Serial.write(b + o, 240 - o); } Serial.flush(); }
+  }
   if (!Serial.dtr()) ask = false;
   usb = ask && !phone;
 #endif
-  mic(phone || usb);
+  static bool tell = false; static uint32_t toldAt = 0;
+  if (battery()) { tell = true; advertised = false; }
+  if (!link && !advertised) { advertise(); advertised = true; }
+  mic(phone || usb || saving || (streaming && !link));       // the last one: the reason for the lost link is about to arrive
+  digitalWrite(LED_BLUE, on && (saving ? millis() % 3000 < 40 : phone || usb) ? LOW : HIGH);
   if (!on) { delay(50); return; }
-  if (head - tail < 320) { delay(4); return; }
+
+  // The phone has not taken anything for 2.5 s: it is probably leaving, so start saving before the ring is full
+  if (phone && !saving && head - tail > 40000 && saved::room()) saving = true;
+  if (saving) {
+    static uint32_t tried = 0;
+    if (phone && millis() - tried > 1000) { tried = millis(); if (audio.notify(h, batt, sizeof batt)) { saved::stop(); saving = false; return; } }
+    if (!saved::open && !saved::start(millis() - (head - tail) / 16)) { saving = false; return; }
+    if (head - tail >= saved::SAMPLES) savePage(); else delay(10);
+    return;
+  }
+  if (phone && (tell || millis() - toldAt > 10000) && audio.notify(h, batt, sizeof batt)) { tell = false; toldAt = millis(); }
   if (head - tail > RING - 2048) { uint32_t skip = (head - tail - 8000) / 320; tail += skip * 320; seq += skip; } // far behind: drop the oldest
+  if (head - tail < 320) { if (!phone || !handOver(h)) delay(4); return; }
   if (usb) {
     int16_t b[320]; for (int i = 0; i < 320; i++) b[i] = ring[(tail + i) % RING];
     Serial.write((uint8_t*)b, sizeof b); tail += 320; return;
   }
+  if (!phone) { delay(4); return; }
+  int pred0 = pred, idx0 = idx;
   uint8_t p[165]; p[0] = seq; p[1] = seq >> 8; p[2] = pred; p[3] = pred >> 8; p[4] = idx;
-  for (int i = 0; i < 160; i++) { uint8_t a = encode(ring[tail++ % RING]); p[5 + i] = a | encode(ring[tail++ % RING]) << 4; }
-  seq++;
-  while (!audio.notify(h, p, sizeof p)) { if (!trusted(h) || !audio.notifyEnabled(h)) return; delay(5); }
+  for (int i = 0; i < 160; i++) { uint8_t a = encode(ring[(tail + 2 * i) % RING]); p[5 + i] = a | encode(ring[(tail + 2 * i + 1) % RING]) << 4; }
+  if (audio.notify(h, p, sizeof p)) { tail += 320; seq++; } else { pred = pred0; idx = idx0; }
 }
+
+// Opus needs far more stack than the usual loop has
+static void work(void*) { saved::begin(); for (;;) step(); }
+void loop() { delay(60000); }
