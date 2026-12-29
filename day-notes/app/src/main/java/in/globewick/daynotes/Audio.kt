@@ -20,12 +20,10 @@ object Audio {
     private const val LONG = 30 * 60_000L // a new recording begins after this long, even when nobody stops talking
     private const val LONGEST = 28_000L // ms, see RecorderService
     private lateinit var dir: File
-    val hours: Int get() = Store.prefs.getInt("keepAudio", ALWAYS)
+    val hours: Int get() = Store.prefs.getInt("keepAudio", 48)
 
     fun init(c: Context) {
         dir = File(c.filesDir, "audio").apply { mkdirs() }
-        // Version 0.15 did away with the 48 hour limit. Who wants one can choose it again.
-        if (!Store.prefs.getBoolean("noLimit", false)) Store.prefs.edit().putBoolean("noLimit", true).apply { if (Store.prefs.getInt("keepAudio", 48) == 48) putInt("keepAudio", ALWAYS) }.commit()
         val js = c.getSystemService(JobScheduler::class.java)
         // Clips must also expire on days the app is never opened
         if (js.getPendingJob(1) == null) js.schedule(JobInfo.Builder(1, ComponentName(c, PurgeJob::class.java)).setPeriodic(3_600_000L).setPersisted(true).build())

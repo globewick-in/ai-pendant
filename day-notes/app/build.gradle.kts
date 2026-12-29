@@ -17,7 +17,7 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "in.globewick.daynotes"
-        minSdk = 29; targetSdk = 34; versionCode = 23; versionName = "0.22"
+        minSdk = 29; targetSdk = 34; versionCode = 24; versionName = "0.23"
         ndk { abiFilters += "arm64-v8a" }
     }
     if (hasReleaseKey) signingConfigs.create("release") {
