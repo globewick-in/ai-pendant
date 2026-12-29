@@ -34,7 +34,13 @@ export ANDROID_HOME=/path/to/android/sdk
 MODELS=1 ./install.sh                # first time: installs the app and copies the models
 ```
 
-For later updates, `./install.sh` is enough. The app is signed with the debug key of the computer that built it, so keep updating from the same computer. Changing computers means uninstalling first, which deletes your notes.
+For later updates, `./install.sh` is enough. Android only accepts an update signed with the same key as the app already on the phone.
+
+### Signing key
+
+To give the app to other people, sign it with the release key: copy `keystore.properties.example` to `keystore.properties` and fill it in, or set the `DAYNOTES_…` environment variables listed there. Never commit the key or its passwords.
+
+Without a release key, the build uses the debug key of your computer and says so. That is fine for your own phone, as long as you keep updating from the same computer. Changing the key, including from debug to release, means uninstalling first, which deletes your notes.
 
 In the app: tap **⋯ → Teach it my voice**, then the record button.
 
@@ -54,6 +60,8 @@ Then in the app: **⋯ → Connect wireless mic**. The board only sends sound to
 
 ## Good to know
 
+- Every line is Me or Others. There is no "unsure" label, so an unclear voice counts as Others. The limits (in `Voice.kt`) are not yet tuned on real recordings from the wireless mic.
+- Summaries are prepared during recording only while the phone is cool and is charging or above 25% battery. Otherwise they are written after Stop.
 - Names, amounts and who-said-what can be wrong. Tap a card to check the transcript.
 - Android silences other apps' use of the phone's mic during calls, so calls made on the same phone are not captured by it.
 - Notes are not backed up. Uninstalling the app deletes them.
