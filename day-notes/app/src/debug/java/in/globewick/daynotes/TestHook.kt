@@ -26,6 +26,12 @@ class TestHook : BroadcastReceiver() {
                 val pk = BoardMic.javaClass.declaredMethods.first { it.name == "packet" }.apply { isAccessible = true }; val g = BoardMic.javaClass.getDeclaredField("gatt").apply { isAccessible = true }
                 val t = android.os.SystemClock.elapsedRealtime(); for (k in 0 until n) { val o = (from + k) * 165; if (o + 165 > d.size) break; pk.invoke(BoardMic, g.get(BoardMic), d.copyOfRange(o, o + 165)); val w = t + k * 20L - android.os.SystemClock.elapsedRealtime(); if (w > 0) Thread.sleep(w) }
                 Log.i("DayNotes", "STREAMTEST done") }.start()
+            // The wireless mic hears nothing for --ei secs: only its sign of life. --ei kind 1 or 2 --ei ago 5 first sends a bookmark (firmware/DayNotesMic)
+            "quiet" -> Thread { val pk = BoardMic.javaClass.declaredMethods.first { it.name == "packet" }.apply { isAccessible = true }; val g = BoardMic.javaClass.getDeclaredField("gatt").apply { isAccessible = true }
+                fun event(k: Int, ago: Int) { pk.invoke(BoardMic, g.get(BoardMic), byteArrayOf(k.toByte(), ago.toByte(), (ago shr 8).toByte())) }
+                i.getIntExtra("kind", 0).let { if (it > 0) event(it, i.getIntExtra("ago", 0)) }
+                repeat(i.getIntExtra("secs", 10)) { event(0, 0); Thread.sleep(1000) }
+                Log.i("DayNotes", "QUIETTEST done live=${BoardMic.live} waiting=${State.waiting} speech=${State.speech} queue=${Store.pending().size} marks=${Store.marks(Store.dayKey(System.currentTimeMillis()))}") }.start()
             // cache/lang.txt: ms <tab> what the Hindi model heard <tab> what the English one heard
             "lang" -> File(c.cacheDir, "lang.txt").readLines().forEach { l -> val p = l.split("\t"); Log.i("DayNotes", "LANG " + (if (Lang.isEnglish(p[1], p[2], p[0].toLong())) "ENGLISH | " + p[2] else Lang.write(p[1]).let { if (it == p[1]) "HINDI | " + it else "HINGLISH | " + it }) + (if (Lang.maybeEnglish(p[1])) "  (asked)" else "")) }
             // Two made-up summaries over the lines of the day

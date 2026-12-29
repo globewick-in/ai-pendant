@@ -31,7 +31,7 @@ import kotlin.math.sqrt
 /** Listens, keeps only speech, and queues it. The notification stays up the whole time. */
 class RecorderService : Service() {
     companion object {
-        const val START = "start"; const val PAUSE = "pause"; const val STOP = "stop"; const val NOTES = "notes"; const val CANCEL = "cancel"
+        const val START = "start"; const val PAUSE = "pause"; const val STOP = "stop"; const val NOTES = "notes"; const val CANCEL = "cancel"; const val MARK = "mark"
         /** Records whenever the wireless mic is there, and never uses the phone's own mic. */
         const val AUTO = "auto"
         /** Saves the current recording and goes straight on with the next. */
@@ -53,6 +53,10 @@ class RecorderService : Service() {
 
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
         val a = i?.action ?: AUTO // the system restarted us
+        if (a == MARK) {
+            if (State.recording) Store.mark(System.currentTimeMillis()) else if (!State.active && State.working.isEmpty()) stopSelf()
+            return if (State.recording && BoardMic.paired) START_STICKY else START_NOT_STICKY // the last answer counts, so recording must still come back by itself
+        }
         val go = a == START || a == AUTO || a == NEXT
         if (a == NEXT) cut = true
         if (go) State.recordNote = ""
@@ -141,6 +145,7 @@ class RecorderService : Service() {
             .setContentText(if (on && State.waiting) "Recording starts by itself when it is in range" else if (on) "Speech is turned into text on this phone" else State.recordNote.ifEmpty { "The microphone is off" })
             .setForegroundServiceBehavior2()
             .addAction(Notification.Action.Builder(null, if (on) "Pause" else "Resume", act(if (on) PAUSE else START, 1)).build())
+            .apply { if (on) addAction(Notification.Action.Builder(null, "Bookmark", PendingIntent.getService(this@RecorderService, 4, Intent(this@RecorderService, RecorderService::class.java).setAction(MARK), PendingIntent.FLAG_IMMUTABLE)).build()) }
             .addAction(Notification.Action.Builder(null, if (phoneToo) "Stop" else "Save and start new", act(if (phoneToo) STOP else NEXT, if (phoneToo) 2 else 3)).build()).build()
     }
     private fun Notification.Builder.setForegroundServiceBehavior2() = apply {
@@ -187,7 +192,13 @@ class RecorderService : Service() {
             r.startRecording(); return r
             }
             base = System.currentTimeMillis(); Store.recordingUntil(base); Store.recordingFrom(base)
-            val buf = ShortArray(512); var n = 0; var away = 0L; var day = Store.dayKey(base); var same = 0; var before: Short = 0
+            val buf = ShortArray(512); var n = 0; var away = 0L; var day = Store.dayKey(base); var same = 0; var before: Short = 0; var quiet = 0
+            fun wireless() = "Wireless mic" + Saved.progress.let { if (it < 0) "" else ", getting saved sound $it%" }
+            fun everySecond() {
+                MicLog.beat()
+                Store.dayKey(System.currentTimeMillis()).let { if (it != day) { day = it; State.recordedMs = 0; State.since = SystemClock.elapsedRealtime() } }
+                check(filesDir.usableSpace > 1_000_000_000L) { "less than 1 GB of storage left" }
+            }
             if (!phoneToo) { MicLog.begin(); if (!State.waiting) MicLog.on() }
             while (run) {
                 val wait = !phoneToo && !BoardMic.live
@@ -209,7 +220,15 @@ class RecorderService : Service() {
                 if (away != 0L) { away = 0; wl.acquire() }
                 // The wireless mic when its sound is arriving, otherwise a mic on the phone
                 val phone = if (BoardMic.live) { ar?.let { it.stop(); it.release() }; ar = null; null } else ar ?: phoneMic().also { ar = it }
-                if (phone == null) { if (!BoardMic.read(buf)) continue }
+                if (phone == null) {
+                    if (!BoardMic.read(buf)) { // silence, which the mic does not send
+                        if (++quiet == 2) { vad.flush(); drain(vad); State.speech = false } // nothing may wait for the next sound, it could be an hour away
+                        State.level = 0f
+                        if (BoardMic.live && quiet % 2 == 0) { State.source = wireless(); everySecond() }
+                        continue
+                    }
+                    quiet = 0
+                }
                 else { var got = 0; while (got < 512) { val k = phone.read(buf, got, 512 - got); check(k > 0) { "microphone read error $k" }; got += k } }
                 if (phone == null) { // a working mic always has some noise in it
                     if (buf.all { it == before }) { if (++same == 30 * Store.RATE / 512) MicLog.flat() } else same = 0
@@ -225,9 +244,8 @@ class RecorderService : Service() {
                 // Mics differ slightly in speed and gaps can occur, so keep the clock right between sentences
                 if (!State.speech) base = System.currentTimeMillis() - total * 1000L / Store.RATE
                 if (n++ % 30 == 0) { // about once a second
-                    MicLog.beat()
-                    Store.dayKey(System.currentTimeMillis()).let { if (it != day) { day = it; State.recordedMs = 0; State.since = SystemClock.elapsedRealtime() } }
-                    if (phone == null) State.source = "Wireless mic" + Saved.progress.let { if (it < 0) "" else ", getting saved sound $it%" } else {
+                    everySecond()
+                    if (phone == null) State.source = wireless() else {
                     val ext = am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type in listOf(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE) }
                     if (phone.preferredDevice?.id != ext?.id) phone.preferredDevice = ext
                     val muted = phone.activeRecordingConfiguration?.isClientSilenced == true
@@ -238,7 +256,6 @@ class RecorderService : Service() {
                         else -> "Other mic"
                     } + if (muted) " (muted by a call or another app)" else if (BoardMic.keeping) " (wireless mic is away and saving)" else if (BoardMic.paired) " (wireless mic not connected)" else ""
                     }
-                    check(filesDir.usableSpace > 1_000_000_000L) { "less than 1 GB of storage left" }
                 }
             }
         } catch (e: Throwable) {

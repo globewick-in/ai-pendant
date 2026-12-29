@@ -5,16 +5,22 @@
 // first 14 bytes: 1, stretch id (u32), pages (u16), next page (u16), age of its first sample in ms (u32), 0; then its pages, 244 bytes:
 // low byte of the id, page (u16), 0, two 120-byte Opus frames of 60 ms.
 // Blue light: steady = streaming, short blinks = saving. Advert flags 4 = saving, 8 = saved sound waiting.
-// Live packet: number (u16), ADPCM start value (i16), ADPCM step index (u8), 320 samples as 160 bytes. 16 kHz, 50 packets a second.
+// Live packet, 165 bytes: number (u16), ADPCM start value (i16), ADPCM step index (u8), 320 samples as 160 bytes. 16 kHz, 50 a second while someone speaks.
+// Silence is not sent live (vad.h). Event packet, 3 bytes: kind (0 = still here, once a second in silence; 1 = bookmark; 2 = older bookmark),
+// how long ago (u16), in ms or for kind 2 in seconds.
 #include <bluefruit.h>
 #include <PDM.h>
 #include "pin.h"
 #include "saved.h"
+#include "vad.h"
 #ifndef USB_TEST
 #define USB_TEST 0   // 1 = also send raw sound over USB when a computer sends 's'. Test builds only.
 #endif
 #ifndef MIC_GAIN
 #define MIC_GAIN 70  // half-dB steps, 40 = 0 dB, 80 = +20 dB
+#endif
+#ifndef MARK_PIN
+#define MARK_PIN D1  // optional push button between this pin and GND: bookmarks the moment. Nothing connected is fine.
 #endif
 
 #define SVC_UUID "c13bc353-7b37-42fc-80cb-75e17b674e79"
@@ -26,7 +32,12 @@ BLEDis dis;
 const uint32_t RING = 65536;            // 4 s of sound, rides out short radio dropouts
 static int16_t ring[RING];
 static volatile uint32_t head = 0;      // written by the mic interrupt
-static uint32_t tail = 0;
+static uint32_t tail = 0;               // next sample to send or save
+static uint32_t seen = 0;               // next sample to judge
+static Vad vad;
+static bool want = false, sending = false;
+static uint32_t lastSent = 0;
+static uint32_t marks[8]; static int marked = 0; static uint32_t flash = 0; // bookmarks the phone does not know of yet
 static uint16_t seq = 0;
 static bool on = false;
 static uint32_t since = 0;              // when the current phone connected
@@ -119,10 +130,13 @@ void disconnected(uint16_t, uint8_t why) {
   gone = true;
 }
 
-static void mic(bool want) {
-  if (want == on) return;
-  on = want;
-  if (want) { head = tail = 0; hpX = hpY = 0; pred = idx = 0; PDM.begin(1, 16000); PDM.setGain(MIC_GAIN); }
+// Judges afresh from the next sample to send. Starts by sending, so the phone hears something at once.
+static void listen() { seen = tail; vad.reset(); want = sending = false; }
+
+static void mic(bool run) {
+  if (run == on) return;
+  on = run;
+  if (run) { head = tail = 0; listen(); lastSent = millis(); hpX = hpY = 0; pred = idx = 0; PDM.begin(1, 16000); PDM.setGain(MIC_GAIN); }
   else PDM.end();
 }
 
@@ -132,7 +146,7 @@ void setup() {
   Serial.begin(115200);
   const int leds[] = {LED_RED, LED_GREEN, LED_BLUE}; for (int l : leds) { pinMode(l, OUTPUT); digitalWrite(l, HIGH); }
   digitalWrite(VBAT_ENABLE, LOW);       // stays low: high while charging can damage the measuring pin
-  pinMode(PIN_CHG, INPUT_PULLUP);
+  pinMode(PIN_CHG, INPUT_PULLUP); pinMode(MARK_PIN, INPUT_PULLUP);
   analogReference(AR_INTERNAL_3_0); analogReadResolution(12); analogSampleTime(40); analogOversampling(16);
   delay(5); battery();
   PDM.onReceive(onSound); PDM.setBufferSize(512);
@@ -143,7 +157,7 @@ void setup() {
   Bluefruit.setName("Day Notes Mic");
   Bluefruit.Security.setPIN(MIC_PIN);
   Bluefruit.Periph.setConnectCallback(connected); Bluefruit.Periph.setDisconnectCallback(disconnected);
-  dis.setModel("XIAO nRF52840 Sense"); dis.setFirmwareRev("1.2"); dis.begin();
+  dis.setModel("XIAO nRF52840 Sense"); dis.setFirmwareRev("1.3"); dis.begin();
   svc.begin();
   audio.setProperties(CHR_PROPS_NOTIFY);
   audio.setPermission(SECMODE_ENC_WITH_MITM, SECMODE_NO_ACCESS);
@@ -185,7 +199,33 @@ static bool handOver(uint16_t h) {
 static void savePage() {
   static int16_t b[saved::SAMPLES];
   for (int i = 0; i < saved::SAMPLES; i++) b[i] = ring[(tail + i) % RING];
-  if (saved::put(b)) tail += saved::SAMPLES; else { saved::stop(); saving = false; }
+  if (saved::put(b)) tail += saved::SAMPLES; else { saved::stop(); saving = false; listen(); }
+}
+
+static bool event(uint16_t h, uint8_t kind, uint32_t ago) {
+  uint16_t a = min(ago, (uint32_t)65535); uint8_t p[3] = {kind, (uint8_t)a, (uint8_t)(a >> 8)};
+  if (!audio.notify(h, p, sizeof p)) return false;
+  lastSent = millis(); return true;
+}
+
+// Notes a press while the mic is on, with a short green flash. Out of range it waits here like the sound does.
+static void button() {
+  static bool was = false; static uint32_t changed = 0;
+  bool down = digitalRead(MARK_PIN) == LOW; uint32_t t = millis();
+  if (down != was && t - changed > 50) { was = down; changed = t; if (down && on && marked < 8) { marks[marked++] = t; flash = t; } }
+  digitalWrite(LED_GREEN, on && flash && t - flash < 150 ? LOW : HIGH);
+}
+
+// Judges everything heard so far
+static void judge() {
+  while (head - seen >= Vad::FRAME) {
+    float e = 0; for (int i = 0; i < Vad::FRAME; i++) { float x = ring[(seen + i) % RING]; e += x * x; }
+    e = sqrtf(e / Vad::FRAME);
+    want = vad.feed(e) || e < 0.5f;     // no noise at all is a broken mic: the app notices that by itself, if it gets to hear it
+    seen += Vad::FRAME;
+    if (want) sending = true;
+    else if (!sending && seen - tail > Vad::PREROLL * Vad::FRAME) tail = seen - Vad::PREROLL * Vad::FRAME; // only the pre-roll waits
+  }
 }
 
 static void step() {
@@ -206,7 +246,7 @@ static void step() {
   while (Serial.available()) {
     int c = Serial.read(); if (c == 's') ask = true; if (c == 'x') ask = false;
     if (c == 'b') { pretend = saving = true; saved::slowest = 0; }   // as if a phone had just gone
-    if (c == 'e') { pretend = saving = false; saved::stop(); }
+    if (c == 'e') { pretend = saving = false; saved::stop(); listen(); }
     if (c == 'f') saved::forget();
     if (c == 'F') {                     // fills the whole memory with a made-up sound, no mic
       static int16_t b[saved::SAMPLES]; float ph = 0; uint32_t t = millis(), x = 1; saved::forget(); saved::slowest = 0; saved::start(millis());
@@ -230,29 +270,38 @@ static void step() {
   if (!link && !advertised) { advertise(); advertised = true; }
   mic(phone || usb || saving || (streaming && !link));       // the last one: the reason for the lost link is about to arrive
   digitalWrite(LED_BLUE, on && (saving ? millis() % 3000 < 40 : phone || usb) ? LOW : HIGH);
+  button();
   if (!on) { delay(50); return; }
 
   // The phone has not taken anything for 2.5 s: it is probably leaving, so start saving before the ring is full
   if (phone && !saving && head - tail > 40000 && saved::room()) saving = true;
   if (saving) {
     static uint32_t tried = 0;
-    if (phone && millis() - tried > 1000) { tried = millis(); if (audio.notify(h, batt, sizeof batt)) { saved::stop(); saving = false; return; } }
-    if (!saved::open && !saved::start(millis() - (head - tail) / 16)) { saving = false; return; }
+    if (phone && millis() - tried > 1000) { tried = millis(); if (audio.notify(h, batt, sizeof batt)) { saved::stop(); saving = false; listen(); return; } }
+    if (!saved::open && !saved::start(millis() - (head - tail) / 16)) { saving = false; listen(); return; }
     if (head - tail >= saved::SAMPLES) savePage(); else delay(10);
     return;
   }
   if (phone && (tell || millis() - toldAt > 10000) && audio.notify(h, batt, sizeof batt)) { tell = false; toldAt = millis(); }
-  if (head - tail > RING - 2048) { uint32_t skip = (head - tail - 8000) / 320; tail += skip * 320; seq += skip; } // far behind: drop the oldest
-  if (head - tail < 320) { if (!phone || !handOver(h)) delay(4); return; }
+  if (head - tail > RING - 2048) { uint32_t skip = (head - tail - 8000) / 320; tail += skip * 320; seq += skip; if ((int32_t)(seen - tail) < 0) seen = tail; } // far behind: drop the oldest
   if (usb) {
+    if (head - tail < 320) { delay(4); return; }
     int16_t b[320]; for (int i = 0; i < 320; i++) b[i] = ring[(tail + i) % RING];
-    Serial.write((uint8_t*)b, sizeof b); tail += 320; return;
+    Serial.write((uint8_t*)b, sizeof b); tail += 320; seen = tail; return;
   }
   if (!phone) { delay(4); return; }
+  judge();
+  if (marked) { uint32_t ago = millis() - marks[0]; if (ago < 60000 ? event(h, 1, ago) : event(h, 2, ago / 1000)) { marked--; memmove(marks, marks + 1, marked * sizeof marks[0]); } }
+  if (sending && tail == seen && !want) sending = false; // all of it is out
+  if (!sending || tail == seen) {       // nothing live to send, so there is time for saved sound
+    if (millis() - lastSent > 1000) event(h, 0, 0);
+    if (!handOver(h)) delay(4);
+    return;
+  }
   int pred0 = pred, idx0 = idx;
   uint8_t p[165]; p[0] = seq; p[1] = seq >> 8; p[2] = pred; p[3] = pred >> 8; p[4] = idx;
   for (int i = 0; i < 160; i++) { uint8_t a = encode(ring[(tail + 2 * i) % RING]); p[5 + i] = a | encode(ring[(tail + 2 * i + 1) % RING]) << 4; }
-  if (audio.notify(h, p, sizeof p)) { tail += 320; seq++; } else { pred = pred0; idx = idx0; }
+  if (audio.notify(h, p, sizeof p)) { tail += 320; seq++; lastSent = millis(); } else { pred = pred0; idx = idx0; }
 }
 
 // Opus needs far more stack than the usual loop has

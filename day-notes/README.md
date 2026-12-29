@@ -15,7 +15,8 @@ Made for Hindi, English and Hinglish.
 - **To-dos.** "Kal bhej dunga" goes on your list. "Aap bhej dijiye" goes under Waiting on others.
 - **Fast.** Conversations are written up while you talk. In a test with a made-up meeting on a OnePlus Nord CE 2, the summary was ready 51 seconds after Stop.
 - **Private.** Transcripts and summaries are encrypted on the phone, and screenshots are blocked.
-- **Check by ear.** Tap Play on a line or a to-do to hear what was really said. The audio stays on the phone, encrypted, until you delete it. You can have it deleted after a set time instead (**⋯ → Keep audio**). If the phone has less than 2 GB free, the oldest audio is deleted.
+- **Check by ear.** Tap Play on a line or a to-do to hear what was really said. The audio stays on the phone, encrypted, and is deleted after 48 hours. You can choose 24 or 72 hours, keep it until you delete it, or have it deleted as soon as it is text (**⋯ → Keep audio**). If the phone has less than 2 GB free, the oldest audio is deleted.
+- **Bookmarks.** Tap Bookmark in the app or its notification, and what was said at that moment stands at the top of the summary.
 - **Any mic.** The phone's own, a 3.5 mm clip-on, USB, or the optional wireless mic below.
 
 > Ask people before you record them. In many places the law requires it.
@@ -60,7 +61,13 @@ arduino-cli core install Seeeduino:nrf52 --additional-urls https://files.seeedst
 ./firmware/flash.sh                  # loads the board and prints its pairing PIN
 ```
 
-Then in the app: **⋯ → Connect wireless mic**. The board only sends sound to a phone paired with the PIN. Its mic is off unless that phone is recording, and a blue light shows when it is on. While a wireless mic is paired, the app never uses the phone's own mic. Out of range, the board keeps up to about 15 minutes of speech and sends it when the phone is back; this is not tested on a real walk yet. **⋯ → Wireless mic log** shows when it was connected. Needs Android 12 or newer.
+Then in the app: **⋯ → Connect wireless mic**. The board only sends sound to a phone paired with the PIN. Its mic is off unless that phone is recording, and a blue light shows when it is on. It only sends while someone is speaking. While a wireless mic is paired, the app never uses the phone's own mic. Out of range, the board keeps up to about 15 minutes of speech and sends it when the phone is back; this is not tested on a real walk yet. **⋯ → Wireless mic log** shows when it was connected. Needs Android 12 or newer.
+
+To bookmark from the mic itself, connect a push button between pin D1 and GND. A short green flash confirms it. This is optional.
+
+Update the app before the mic: older versions of the app take silence for a lost connection.
+
+The speech detector can be tested without a board, see `firmware/test/vad_test.cpp`.
 
 ## Good to know
 
